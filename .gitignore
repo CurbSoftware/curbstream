@@ -56,3 +56,8 @@ Thumbs.db
 /packaging/*.AppDir/
 /packaging/*.AppImage
 /packaging/smoke/
+
+# Windows packaging scratch
+/packaging/icon.ico
+/packaging/icon-256.png
+/packaging/*.zip

@@ -26,6 +26,7 @@ function emit(signal, payload) {
   for (const fn of [...(listeners.get(signal) || [])]) fn(payload);
 }
 
+const NOGPU = new URLSearchParams(location.search).has('nogpu');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const now = () => '[' + new Date().toISOString().slice(0, 19).replace('T', ' ') + ']';
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -75,6 +76,15 @@ const BOOTSTRAP = {
   app_settings: { engine_path: '', ffmpeg_dir: '', batch_values: {} },
   env_path: `${REPO}/.env`,
   env_writable: true,
+  builtin_ladder: [
+    { label: '240p', height: 240, width: 426, video_bitrate: '400k', maxrate: '600k', bufsize: '900k', audio_bitrate: '64k' },
+    { label: '360p', height: 360, width: 640, video_bitrate: '800k', maxrate: '1200k', bufsize: '1800k', audio_bitrate: '96k' },
+    { label: '480p', height: 480, width: 854, video_bitrate: '1400k', maxrate: '2100k', bufsize: '3000k', audio_bitrate: '128k' },
+    { label: '720p', height: 720, width: 1280, video_bitrate: '2800k', maxrate: '4200k', bufsize: '6000k', audio_bitrate: '128k' },
+    { label: '1080p', height: 1080, width: 1920, video_bitrate: '5000k', maxrate: '7500k', bufsize: '10000k', audio_bitrate: '192k' },
+    { label: '1440p', height: 1440, width: 2560, video_bitrate: '9000k', maxrate: '13500k', bufsize: '18000k', audio_bitrate: '192k' },
+    { label: '2160p', height: 2160, width: 3840, video_bitrate: '16000k', maxrate: '24000k', bufsize: '32000k', audio_bitrate: '256k' },
+  ],
 };
 
 // -- systems-check report (BRIDGE.md "check") -------------------------------
@@ -476,7 +486,15 @@ export async function runCheck() {
     await sleep(45);
   }
   lastCheck = clone(CHECK);
-  emit('reportReady', { channel: 'check', data: clone(CHECK) });
+  if (NOGPU) {
+    lastCheck.video_encoders = lastCheck.video_encoders.map((e) => (
+      /nvenc|qsv|vaapi|videotoolbox/.test(e.encoder)
+        ? { ...e, status: 'built, not usable here' }
+        : e
+    ));
+    lastCheck.hardware = [['NVIDIA', 'not found'], ['VAAPI', 'not found']];
+  }
+  emit('reportReady', { channel: 'check', data: clone(lastCheck) });
   setState({ busy: false, kind: null, started: null });
 }
 
@@ -720,6 +738,143 @@ export async function setEnginePath(path) {
 export async function pickDirectory(current = '') {
   await sleep(400); // a real dialog would block here
   return current || REPO;
+}
+
+export async function pickFile(current = '') {
+  await sleep(200);
+  return `${ROOTS.input}/Route 66 Demo.mp4`;
+}
+
+function probeItem(rel, extra = {}) {
+  return {
+    rel,
+    abs: `${ROOTS.input}/${rel}`,
+    size_bytes: 80000000,
+    width: 1280,
+    height: 720,
+    fps: 25,
+    codec: 'h264',
+    has_audio: true,
+    duration_s: 30,
+    error: null,
+    convertible: true,
+    reason: null,
+    ...extra,
+  };
+}
+
+export async function probeSources(path) {
+  await sleep(150);
+  const base = String(path || '');
+  if (/\.(mp4|mov|mkv|avi|webm|m4v|mpg|mpeg|ts|m2ts|flv|wmv)$/i.test(base)) {
+    const rel = base.split('/').pop();
+    return { root: base.replace(/\/[^/]+$/, ''), items: [probeItem(rel, { abs: base })], error: null };
+  }
+  return {
+    root: base,
+    error: null,
+    items: [
+      probeItem('Route 66 Demo.mp4', { duration_s: 164.4, size_bytes: 155317760 }),
+      probeItem('Second Clip.mp4', { width: 854, height: 480, duration_s: 42, size_bytes: 40000000 }),
+      probeItem('commentary.mp4', {
+        size_bytes: 2000000, width: null, height: null, fps: null, codec: null,
+        duration_s: 40, convertible: false, reason: 'Audio only, no video stream.',
+      }),
+      probeItem('broken.mov', {
+        size_bytes: 100, width: null, height: null, fps: null, codec: null,
+        has_audio: null, duration_s: null, error: 'ffprobe: exit 1',
+        convertible: false, reason: 'Could not read the file.',
+      }),
+    ],
+  };
+}
+
+export async function stageJob(spec) {
+  const items = spec?.items || [];
+  if (!items.length) return { ok: false, error: 'Choose at least one video.', input_root: null };
+  const names = items.map((item) => item.name);
+  if (names.some((n) => !String(n || '').trim() || n === '.' || n === '..' || /[/\\]/.test(n))) {
+    return { ok: false, error: 'Use a folder name.', input_root: null };
+  }
+  if (new Set(names).size !== names.length) {
+    return { ok: false, error: 'Two videos would share this folder.', input_root: null };
+  }
+  return { ok: true, error: null, input_root: `${ROOTS.work}/jobs/mock/in` };
+}
+
+export async function clearJob() {
+  return { ok: true, error: null };
+}
+
+export async function outputClash(spec) {
+  const names = spec?.names || [];
+  return { existing: names.filter((n) => n === 'PressedMail Demo') };
+}
+
+let s3profile = {
+  provider: 'aws', access_key_id: '', secret_set: false, bucket: '',
+  region: 'us-east-1', endpoint: '', account_id: '', prefix: '',
+  public_base_url: '', path_style: false,
+};
+let s3secret = '';
+
+export async function s3Get() {
+  return clone(s3profile);
+}
+
+export async function s3Save(values) {
+  const secret = values?.secret || '';
+  const next = { ...values };
+  delete next.secret;
+  s3profile = {
+    ...s3profile,
+    ...next,
+    secret_set: secret ? true : s3profile.secret_set,
+  };
+  if (secret) s3secret = secret;
+  return { ok: true, error: null, profile: clone(s3profile) };
+}
+
+export async function s3ApplyCors() {
+  if (!s3profile.access_key_id || !s3profile.bucket || !s3profile.secret_set || !s3secret) {
+    return { ok: false, error: 'Enter an access key and a secret.' };
+  }
+  return { ok: true, error: null };
+}
+
+export async function s3Check() {
+  if (!s3profile.access_key_id || !s3profile.bucket || !s3profile.secret_set || !s3secret) {
+    return { ok: false, error: 'Enter an access key and a secret.' };
+  }
+  if (s3profile.provider === 'r2' && !s3profile.account_id) {
+    return { ok: false, error: 'Enter the Cloudflare account id.' };
+  }
+  return { ok: true, error: null };
+}
+
+export async function uploadPackages(spec) {
+  const packages = spec?.packages || [];
+  let t = 0;
+  for (const pkg of packages) {
+    const base = String(s3profile.public_base_url || '').replace(/\/$/, '');
+    const prefix = String(s3profile.prefix || '').replace(/^\/|\/$/g, '');
+    const key = [prefix, pkg.name, 'master.m3u8'].filter(Boolean).join('/');
+    const url = base ? `${base}/${key}` : null;
+    t += 180;
+    at(t, () => emit('reportReady', {
+      channel: 'upload',
+      data: { name: pkg.name, done: 1, total: 2, ok: true, error: null, url: null, final: false },
+    }));
+    t += 180;
+    at(t, () => emit('reportReady', {
+      channel: 'upload',
+      data: { name: pkg.name, done: 2, total: 2, ok: true, error: null, url, final: false },
+    }));
+  }
+  at(t + 80, () => emit('reportReady', {
+    channel: 'upload',
+    data: { ok: true, error: null, final: true, uploaded: packages.length, failed: 0 },
+  }));
 }
 
 export async function openPath(path) { return { ok: true, path }; }

@@ -221,7 +221,12 @@ Safari plays HLS natively. Chrome and Firefox need a player such as
 
 ### Hosting the output
 
-`hls/` is static files. Copy it to any object store or web server:
+`hls/` is static files. Copy it to any object store or web server.
+
+Control Room's Convert screen can upload each finished package for you.
+It asks for an Amazon S3, Cloudflare R2, or other S3-compatible bucket,
+stores the secret outside the engine `.env`, and sets the content types
+below on the way up. The files are still written to `HLS_ROOT` first.
 
 ```bash
 aws s3 sync hls/ s3://my-bucket/videos/          # S3
@@ -252,6 +257,8 @@ aws s3 cp hls/ s3://my-bucket/videos/ --recursive \
 **CORS.** If the page and the files are on different origins, the bucket must
 send CORS headers - hls.js fetches playlists and segments over XHR, and Safari
 needs them cross-origin too. Allow `GET` and `HEAD` from your site's origin.
+Control Room's Delivery step can write that rule for you. Doing so replaces
+the bucket's existing CORS rules.
 
 Everything is immutable once published, so cache it hard
 (`Cache-Control: public, max-age=31536000, immutable`) and let a CDN absorb the
@@ -410,6 +417,34 @@ Settings: `INPUT_DIR`, `OUTPUT_DIR`, `VIDEO_CODEC`, `AUDIO_CODEC` (`opus`/`aac`/
 Originals move to `./review-originals/` unless `DELETE_ORIGINALS=true`, which
 deletes them only after the encode validates. Needs `flock`, `realpath` and
 `sha256sum` in addition to ffmpeg.
+
+---
+
+## Control Room GUI
+
+**Control Room** is a desktop app that drives both engines - every setting
+from the tables above, the ladder, dry-runs, the systems check, live logs,
+and a library of published packages - without a terminal. It never modifies
+or reimplements the scripts; it launches them and reads what they write.
+
+- **Linux**: download `videohls-controlroom-x86_64.AppImage` from
+  [Releases](../../releases), make it executable, run it. Or build it:
+  `packaging/appimage.sh`.
+- **Windows**: download `videohls-controlroom-windows-x64.zip` from
+  Releases, unpack, run `videohls-controlroom.exe`. The engines are bash, so
+  Windows needs WSL2 first:
+
+  ```powershell
+  wsl --install -d Ubuntu          # once, from an elevated PowerShell; reboot
+  wsl -d Ubuntu sudo apt install -y ffmpeg python3
+  ```
+
+  Path settings inside the app are Linux paths - what the engine sees. A
+  `C:\Users\me\video` picked in the file dialog is stored as
+  `/mnt/c/Users/me/video` automatically.
+
+Development, architecture and the Qt/HTML bridge contract live in
+[`apps/desktop/`](apps/desktop/).
 
 ---
 

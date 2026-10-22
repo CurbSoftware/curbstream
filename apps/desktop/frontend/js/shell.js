@@ -66,7 +66,7 @@ function renderRunChip() {
   el.hidden = !state.busy;
   if (state.busy) {
     const label = state.kind === 'batch' ? 'BATCH IN PROGRESS'
-      : state.kind === 'runsh' ? 'ROUTE IN PROGRESS'
+      : state.kind === 'runsh' ? 'CONVERTING'
       : 'WORKING';
     el.innerHTML = `<span class="chip warn"><span class="dot"></span>${label}</span>`;
   }

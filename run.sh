@@ -548,8 +548,13 @@ fi
 # ------------------------------------------------------------
 # Discover inputs
 # ------------------------------------------------------------
+# Regular files, and symlinks whose target is a regular file. The package
+# directory is the path inside INPUT_ROOT (the link's own name), so a staged
+# rename survives. ffmpeg still reads the real file.
 mapfile -d '' VIDEO_FILES < <(
-  find "$INPUT_ROOT" -type f -regextype posix-extended -iregex "$VIDEO_EXTENSIONS_REGEX" -print0 | sort -z
+  find "$INPUT_ROOT" \
+    \( -type f -o \( -type l -xtype f \) \) \
+    -regextype posix-extended -iregex "$VIDEO_EXTENSIONS_REGEX" -print0 | sort -z
 )
 
 total="${#VIDEO_FILES[@]}"
@@ -589,18 +594,21 @@ fi
 # Process one video end-to-end
 # ----------------------------
 process_video() {
-  local SOURCE="$1" idx="$2"
-  SOURCE="$(realpath -- "$SOURCE")"
+  local DISCOVERED="$1" idx="$2"
+  # Name the package from the path find returned. realpath is only for
+  # reading media (and subtitle sidecars that sit beside the real file).
+  local SOURCE
+  SOURCE="$(realpath -- "$DISCOVERED")"
 
   local rel rel_no_ext safe_name
-  rel="${SOURCE#"$INPUT_ROOT"/}"
-  [[ "$rel" == "$SOURCE" ]] && rel="$(basename -- "$SOURCE")"
+  rel="${DISCOVERED#"$INPUT_ROOT"/}"
+  [[ "$rel" == "$DISCOVERED" ]] && rel="$(basename -- "$DISCOVERED")"
   rel_no_ext="${rel%.*}"
   safe_name="$(printf '%s' "$rel_no_ext" | tr '/ :' '___')"
 
   # Guard the rm -rf below: an empty key would target the roots.
   if [[ -z "$rel_no_ext" || "$rel_no_ext" == "." || "$rel_no_ext" == /* ]]; then
-    echo "ERROR: refusing to process '$SOURCE' - unsafe derived name '$rel_no_ext'" >&2
+    echo "ERROR: refusing to process '$DISCOVERED' - unsafe derived name '$rel_no_ext'" >&2
     return 1
   fi
 
@@ -873,12 +881,14 @@ JSON
       done
     fi
 
-    mv -f -- "$SOURCE" "$done_target"
-    # Move sidecars with the source, or they linger in the input tree
-    # forever and get re-copied on every later run.
+    # Move the discovered path. A symlink archives as a symlink, so the
+    # real file stays where the user left it.
+    mv -f -- "$DISCOVERED" "$done_target"
+    # Move sidecars that live in this input tree. Sidecars beside a
+    # symlinked source are outside the job and stay put.
     local v
     for v in ${found_vtts[@]+"${found_vtts[@]}"}; do
-      [[ -e "$v" ]] && mv -f -- "$v" "$done_dir/"
+      [[ -e "$v" && "$v" == "$INPUT_ROOT"/* ]] && mv -f -- "$v" "$done_dir/"
     done
     log "DONE" "[$idx/$total] Source archived: $done_target"
   fi

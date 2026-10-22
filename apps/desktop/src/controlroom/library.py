@@ -12,6 +12,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import wsl
+
 # #EXT-X-STREAM-INF:BANDWIDTH=7500000,AVERAGE-BANDWIDTH=5000000,RESOLUTION=1920x1080,CODECS="avc1.640028"
 _RE_STREAM_INF = re.compile(r"^#EXT-X-STREAM-INF:(.*)$")
 _RE_ATTR = re.compile(r'([A-Z-]+)=("[^"]*"|[^,]*)')
@@ -135,9 +137,14 @@ def verify_package(master: str | Path, ffmpeg: str = "ffmpeg", timeout: float = 
     """
     master = Path(master)
     started = time.monotonic()
+    target = wsl.to_wsl(str(master)) if wsl.IS_WINDOWS else str(master)
+    cmd = [ffmpeg, "-v", "fatal", "-allowed_extensions", "ALL", "-i", target,
+           "-f", "null", "-"]
+    if wsl.IS_WINDOWS:  # decode check runs inside WSL, like the engine
+        cmd = wsl.wrap_argv(cmd, wsl.distro())
     try:
         proc = subprocess.run(
-            [ffmpeg, "-v", "fatal", "-allowed_extensions", "ALL", "-i", str(master), "-f", "null", "-"],
+            cmd,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -166,7 +173,13 @@ def disk_usage(roots: dict[str, Path]) -> dict[str, dict]:
         if not root.exists():
             result[label] = {"error": f"not found: {root}"}
             continue
-        usage = shutil.disk_usage(root)
+        try:
+            # one unreachable root (a bad UNC path on Windows, say) must
+            # not fail the whole bootstrap
+            usage = shutil.disk_usage(root)
+        except OSError as exc:
+            result[label] = {"error": str(exc)}
+            continue
         tree_bytes = 0
         try:
             for path in root.rglob("*"):

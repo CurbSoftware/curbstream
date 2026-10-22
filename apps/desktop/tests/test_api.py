@@ -170,14 +170,38 @@ def test_bootstrap_shape(api, repo_root):
     boot = json.loads(api.getBootstrap())
 
     for key in ("engine", "tools", "roots", "disk", "busy", "app_settings",
-                "env_path", "env_writable"):
+                "platform", "env_path", "env_writable"):
         assert key in boot, f"missing {key}"
     assert boot["busy"] is False
+    assert boot["platform"] is None  # additive field: null off Windows
     assert boot["engine"]["root"] == str(repo_root)
     assert boot["engine"]["source"] == "setting"  # we called setEnginePath
     for root in ("input", "hls", "work", "processed", "encoded", "state", "logs"):
         assert root in boot["roots"], f"missing root {root}"
         assert root in boot["disk"], f"missing disk entry {root}"
+    assert [r["label"] for r in boot["builtin_ladder"]] == [
+        "240p", "360p", "480p", "720p", "1080p", "1440p", "2160p"]
+
+
+def test_check_refused_with_actionable_error_when_wsl_unready(api, monkeypatch):
+    """The Windows preflight gate, exercised without Windows: a broken WSL
+    must surface as a check error envelope, never as a launch or a raise."""
+    from controlroom import wsl
+
+    monkeypatch.setattr(wsl, "IS_WINDOWS", True)
+    monkeypatch.setattr(
+        wsl, "status",
+        lambda force=False: {"backend": "wsl2", "available": False,
+                             "distro": None, "version": None,
+                             "error": "no WSL distribution installed",
+                             "hint": "wsl --install -d Ubuntu"})
+    seen = _capture(api)
+    api.runCheck()
+    (channel, report), = seen
+    assert channel == "check"
+    assert report["error"].startswith("WSL not ready: no WSL distribution")
+    assert "wsl --install -d Ubuntu" in report["error"]
+    assert api.getBootstrap()  # still alive
 
 
 def test_settings_get_shape(api):
@@ -259,3 +283,67 @@ def test_package_detail_of_unknown_name_does_not_raise(api):
     detail = json.loads(api.packageDetail("no-such-package-here"))
     assert detail["name"] == "no-such-package-here"
     assert detail["tiers"] == []
+
+
+def test_probe_stage_and_clear_leave_the_original(api, tmp_path, monkeypatch):
+    from controlroom import ffprobe
+
+    src = tmp_path / "in" / "vacation.mp4"
+    src.parent.mkdir()
+    src.write_bytes(b"not-a-real-video")
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(api, "_host_roots", lambda: {"work": work})
+    monkeypatch.setattr(
+        ffprobe, "probe",
+        lambda *a, **k: ffprobe.MediaInfo(
+            width=320, height=240, codec="h264", fps=25.0,
+            has_audio=True, duration_s=2.0))
+
+    report = json.loads(api.probeSources(str(src)))
+    assert report["items"][0]["convertible"] is True
+    assert report["items"][0]["reason"] is None
+
+    staged = json.loads(api.stageJob(json.dumps({
+        "items": [{"src": report["items"][0]["abs"], "name": "Beach Day"}]})))
+    assert staged["ok"], staged
+    links = list((work / "jobs").rglob("Beach Day.mp4"))
+    assert len(links) == 1 and links[0].is_symlink()
+    assert links[0].resolve() == src.resolve()
+
+    refused = json.loads(api.stageJob(json.dumps({
+        "items": [{"src": str(src), "name": "../escape"}]})))
+    assert refused["ok"] is False
+
+    cleared = json.loads(api.clearJob(staged["input_root"]))
+    assert cleared["ok"] is True
+    assert src.is_file()
+    assert not links[0].exists()
+    outside = json.loads(api.clearJob(str(tmp_path)))
+    assert outside["ok"] is False
+
+
+def test_s3_slot_never_returns_the_secret(api, monkeypatch):
+    saved = json.loads(api.s3Save(json.dumps({
+        "provider": "r2", "access_key_id": "AKIAEXAMPLE",
+        "secret": "super-secret-value", "bucket": "streams",
+        "account_id": "abc123",
+    })))
+    assert saved["ok"] is True
+    assert "super-secret-value" not in json.dumps(saved)
+    got = json.loads(api.s3Get())
+    assert got["secret_set"] is True
+    assert got["provider"] == "r2"
+    assert "secret_access_key" not in got
+    assert "super-secret-value" not in json.dumps(got)
+
+    seen = {}
+
+    def fake_cors(profile):
+        seen["bucket"] = profile.get("bucket")
+        seen["secret"] = profile.get("secret_access_key")
+
+    monkeypatch.setattr("controlroom.s3.put_bucket_cors", fake_cors)
+    applied = json.loads(api.s3ApplyCors())
+    assert applied == {"ok": True, "error": None}
+    assert seen == {"bucket": "streams", "secret": "super-secret-value"}

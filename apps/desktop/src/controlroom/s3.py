@@ -1,0 +1,444 @@
+"""S3-compatible upload for finished HLS packages. Stdlib only.
+
+Objects are playlists and short segments, well under the 5 GB single-PUT
+limit. HeadBucket and PutObject use AWS Signature V4, which is what
+Amazon S3 and Cloudflare R2 both speak.
+
+Credentials live in s3.json mode 0600, next to the GUI's app.json, and are
+never returned to the page.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+# README content-type table. Anything else is a generic binary.
+CONTENT_TYPES = {
+    ".m3u8": "application/vnd.apple.mpegurl",
+    ".ts": "video/mp2t",
+    ".m4s": "video/iso.segment",
+    ".mp4": "video/mp4",
+    ".vtt": "text/vtt",
+}
+CACHE_CONTROL = "public, max-age=3600"
+# Playback CORS. The Delivery step shows this same rule as JSON to paste.
+# Apply sends it as XML and replaces whatever CORS rules the bucket had.
+_CORS_ORIGINS = ("*",)
+_CORS_METHODS = ("GET", "HEAD")
+_CORS_HEADERS = ("*",)
+_CORS_EXPOSE = ("Content-Length", "Content-Range", "Accept-Ranges")
+_CORS_MAX_AGE = 3600
+_EMPTY_HASH = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+_PROVIDERS = ("aws", "r2", "other")
+_PUBLIC_KEYS = (
+    "provider", "access_key_id", "bucket", "region", "endpoint",
+    "account_id", "prefix", "public_base_url", "path_style",
+)
+
+
+class S3Error(Exception):
+    """A request failed. The message is safe to show: no secrets."""
+
+
+def credentials_path() -> Path:
+    base = os.environ.get("XDG_CONFIG_HOME")
+    root = Path(base) if base else Path.home() / ".config"
+    return root / "videohls-controlroom" / "s3.json"
+
+
+def content_type(path: str | Path) -> str:
+    return CONTENT_TYPES.get(Path(path).suffix.lower(), "application/octet-stream")
+
+
+def load_raw(path: Path | None = None) -> dict:
+    path = path or credentials_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def public_profile(raw: dict | None = None) -> dict:
+    raw = raw if raw is not None else load_raw()
+    out = {key: raw.get(key) or "" for key in _PUBLIC_KEYS}
+    out["provider"] = out["provider"] if out["provider"] in _PROVIDERS else "aws"
+    out["path_style"] = bool(raw.get("path_style"))
+    out["secret_set"] = bool(raw.get("secret_access_key"))
+    return out
+
+
+def apply_update(current: dict, incoming: dict) -> dict:
+    """Merge a form into the stored profile. An empty secret keeps the old one."""
+    out = dict(current)
+    for key in _PUBLIC_KEYS:
+        if key in incoming and incoming[key] is not None:
+            out[key] = incoming[key]
+    if out.get("provider") not in _PROVIDERS:
+        out["provider"] = "aws"
+    out["path_style"] = bool(out.get("path_style"))
+    secret = incoming.get("secret")
+    if isinstance(secret, str) and secret != "":
+        out["secret_access_key"] = secret
+    return out
+
+
+def save_raw(profile: dict, path: Path | None = None) -> None:
+    path = path or credentials_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Drop anything the form is not allowed to persist (the public view's
+    # secret_set flag, for example) before the file hits disk.
+    stored = {key: profile.get(key) for key in (*_PUBLIC_KEYS, "secret_access_key")}
+    stored["provider"] = stored["provider"] if stored["provider"] in _PROVIDERS else "aws"
+    stored["path_style"] = bool(stored["path_style"])
+    stored["secret_access_key"] = stored.get("secret_access_key") or ""
+    payload = json.dumps(stored, indent=2, sort_keys=True) + "\n"
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, payload.encode("utf-8"))
+    finally:
+        os.close(fd)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    os.chmod(path, 0o600)
+
+
+def save_public_update(incoming: dict, path: Path | None = None) -> dict:
+    path = path or credentials_path()
+    merged = apply_update(load_raw(path), incoming)
+    save_raw(merged, path)
+    return public_profile(merged)
+
+
+# ---------------------------------------------------------------- signing
+
+
+def _hmac(key: bytes, msg: str) -> bytes:
+    return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
+
+
+def signing_key(secret: str, datestamp: str, region: str, service: str) -> bytes:
+    key = _hmac(("AWS4" + secret).encode("utf-8"), datestamp)
+    key = _hmac(key, region)
+    key = _hmac(key, service)
+    return _hmac(key, "aws4_request")
+
+
+def canonical_uri(path: str) -> str:
+    if not path.startswith("/"):
+        path = "/" + path
+    return "/".join(urllib.parse.quote(part, safe="-_.~") for part in path.split("/"))
+
+
+def canonical_query(query: str) -> str:
+    if not query:
+        return ""
+    pairs = urllib.parse.parse_qsl(query, keep_blank_values=True)
+    encoded = sorted(
+        (urllib.parse.quote(k, safe="-_.~"), urllib.parse.quote(v, safe="-_.~"))
+        for k, v in pairs
+    )
+    return "&".join(f"{k}={v}" for k, v in encoded)
+
+
+def canonical_headers(headers: dict[str, str]) -> tuple[str, str]:
+    """Return (canonical header block, signed header names)."""
+    items = []
+    for name, value in headers.items():
+        lower = name.lower().strip()
+        if lower in {"authorization", "content-length"}:
+            continue
+        collapsed = " ".join(str(value).strip().split())
+        items.append((lower, collapsed))
+    items.sort()
+    block = "".join(f"{name}:{value}\n" for name, value in items)
+    signed = ";".join(name for name, _value in items)
+    return block, signed
+
+
+def canonical_request(method: str, uri: str, query: str,
+                      headers: dict[str, str], payload_hash: str) -> str:
+    block, signed = canonical_headers(headers)
+    return "\n".join([
+        method.upper(),
+        canonical_uri(uri),
+        canonical_query(query),
+        block,
+        signed,
+        payload_hash,
+    ])
+
+
+def string_to_sign(amz_date: str, region: str, service: str,
+                   canonical: str) -> str:
+    scope = f"{amz_date[:8]}/{region}/{service}/aws4_request"
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return "\n".join(["AWS4-HMAC-SHA256", amz_date, scope, digest])
+
+
+def authorization(access_key: str, secret: str, amz_date: str, region: str,
+                  service: str, signed_headers: str, canonical: str) -> str:
+    to_sign = string_to_sign(amz_date, region, service, canonical)
+    signature = hmac.new(
+        signing_key(secret, amz_date[:8], region, service),
+        to_sign.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    scope = f"{amz_date[:8]}/{region}/{service}/aws4_request"
+    return (
+        "AWS4-HMAC-SHA256 "
+        f"Credential={access_key}/{scope}, "
+        f"SignedHeaders={signed_headers}, "
+        f"Signature={signature}"
+    )
+
+
+# ---------------------------------------------------------------- requests
+
+
+@dataclass
+class Target:
+    host: str
+    region: str
+    bucket: str
+    path_style: bool
+    scheme: str = "https"
+
+    def object_uri(self, key: str) -> str:
+        key = key.lstrip("/")
+        if self.path_style:
+            return f"/{self.bucket}/{key}" if key else f"/{self.bucket}"
+        return f"/{key}" if key else "/"
+
+    def bucket_uri(self) -> str:
+        return f"/{self.bucket}" if self.path_style else "/"
+
+    def url(self, uri: str) -> str:
+        return f"{self.scheme}://{self.host}{canonical_uri(uri)}"
+
+
+def resolve_target(profile: dict) -> Target:
+    provider = profile.get("provider") or "aws"
+    bucket = str(profile.get("bucket") or "").strip()
+    if not bucket or "/" in bucket:
+        raise S3Error("Enter a bucket name.")
+    if provider == "r2":
+        account = str(profile.get("account_id") or "").strip()
+        if not account or "/" in account:
+            raise S3Error("Enter the Cloudflare account id.")
+        return Target(
+            host=f"{account}.r2.cloudflarestorage.com",
+            region="auto",
+            bucket=bucket,
+            path_style=True,
+        )
+    if provider == "other":
+        endpoint = str(profile.get("endpoint") or "").strip()
+        if not endpoint:
+            raise S3Error("Enter the S3 endpoint.")
+        if "://" not in endpoint:
+            endpoint = "https://" + endpoint
+        parsed = urllib.parse.urlparse(endpoint)
+        if not parsed.netloc:
+            raise S3Error("The endpoint needs a host name.")
+        region = str(profile.get("region") or "").strip() or "us-east-1"
+        host = parsed.netloc
+        path_style = bool(profile.get("path_style", True))
+        if not path_style:
+            host = f"{bucket}.{host}"
+        return Target(host=host, region=region, bucket=bucket,
+                      path_style=path_style, scheme=parsed.scheme or "https")
+    region = str(profile.get("region") or "").strip() or "us-east-1"
+    return Target(
+        host=f"{bucket}.s3.{region}.amazonaws.com",
+        region=region,
+        bucket=bucket,
+        path_style=False,
+    )
+
+
+def _signed_headers(method: str, target: Target, uri: str, payload: bytes,
+                    extra: dict[str, str], profile: dict,
+                    amz_date: str | None = None, query: str = "") -> dict[str, str]:
+    access = str(profile.get("access_key_id") or "")
+    secret = str(profile.get("secret_access_key") or "")
+    if not access or not secret:
+        raise S3Error("Enter an access key and a secret.")
+    payload_hash = hashlib.sha256(payload).hexdigest() if payload else _EMPTY_HASH
+    amz_date = amz_date or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    headers = {
+        "host": target.host,
+        "x-amz-date": amz_date,
+        "x-amz-content-sha256": payload_hash,
+        **extra,
+    }
+    canonical = canonical_request(method, uri, query, headers, payload_hash)
+    _block, signed = canonical_headers(headers)
+    headers["authorization"] = authorization(
+        access, secret, amz_date, target.region, "s3", signed, canonical)
+    return headers
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _request(method: str, url: str, headers: dict[str, str],
+             payload: bytes, timeout: float) -> int:
+    req = urllib.request.Request(url, data=payload or None, headers=headers,
+                                 method=method)
+    try:
+        with _OPENER.open(req, timeout=timeout) as resp:
+            resp.read()
+            return resp.status
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", "replace")[:300].strip()
+        detail = f"HTTP {exc.code}"
+        if body:
+            detail = f"{detail}: {body}"
+        raise S3Error(detail) from None
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise S3Error(f"Could not reach the bucket: {exc}") from None
+
+
+def _xml_text(value: str) -> str:
+    return (value.replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace('"', "&quot;"))
+
+
+def cors_body() -> bytes:
+    """PutBucketCors document for website playback of an HLS package."""
+    parts = ["<CORSConfiguration><CORSRule>"]
+    for origin in _CORS_ORIGINS:
+        parts.append(f"<AllowedOrigin>{_xml_text(origin)}</AllowedOrigin>")
+    for method in _CORS_METHODS:
+        parts.append(f"<AllowedMethod>{_xml_text(method)}</AllowedMethod>")
+    for header in _CORS_HEADERS:
+        parts.append(f"<AllowedHeader>{_xml_text(header)}</AllowedHeader>")
+    for header in _CORS_EXPOSE:
+        parts.append(f"<ExposeHeader>{_xml_text(header)}</ExposeHeader>")
+    parts.append(f"<MaxAgeSeconds>{_CORS_MAX_AGE}</MaxAgeSeconds>")
+    parts.append("</CORSRule></CORSConfiguration>")
+    return "".join(parts).encode("utf-8")
+
+
+def put_bucket_cors(profile: dict, timeout: float = 20.0) -> None:
+    """Replace the bucket's CORS rules with the playback rule."""
+    target = resolve_target(profile)
+    uri = target.bucket_uri()
+    payload = cors_body()
+    content_md5 = base64.b64encode(hashlib.md5(payload).digest()).decode("ascii")
+    headers = _signed_headers("PUT", target, uri, payload, {
+        "content-type": "application/xml",
+        "content-md5": content_md5,
+    }, profile, query="cors")
+    headers["Content-Length"] = str(len(payload))
+    _request("PUT", target.url(uri) + "?cors", headers, payload, timeout)
+
+
+def head_bucket(profile: dict, timeout: float = 20.0) -> None:
+    target = resolve_target(profile)
+    uri = target.bucket_uri()
+    headers = _signed_headers("HEAD", target, uri, b"", {}, profile)
+    _request("HEAD", target.url(uri), headers, b"", timeout)
+
+
+def put_object(profile: dict, key: str, payload: bytes, content: str,
+               timeout: float = 120.0) -> None:
+    target = resolve_target(profile)
+    uri = target.object_uri(key)
+    headers = _signed_headers("PUT", target, uri, payload, {
+        "content-type": content,
+        "cache-control": CACHE_CONTROL,
+    }, profile)
+    headers["Content-Length"] = str(len(payload))
+    _request("PUT", target.url(uri), headers, payload, timeout)
+
+
+def object_key(prefix: str, folder: str, rel: str) -> str:
+    parts = [p.strip("/") for p in (prefix, folder, rel) if p and str(p).strip("/")]
+    return "/".join(parts)
+
+
+def playback_url(profile: dict, folder: str) -> str | None:
+    base = str(profile.get("public_base_url") or "").strip().rstrip("/")
+    if not base:
+        return None
+    key = object_key(str(profile.get("prefix") or ""), folder, "master.m3u8")
+    return f"{base}/{key}"
+
+
+def _package_files(root: Path) -> list[Path]:
+    files = []
+    for path in sorted(root.rglob("*")):
+        if path.is_file():
+            files.append(path)
+    return files
+
+
+def upload_package(profile: dict, folder: str, package_dir: Path,
+                   on_progress=None) -> dict:
+    """Upload one published package. Local files are left in place on failure.
+
+    on_progress(done, total) may be called from worker threads.
+    """
+    master = package_dir / "master.m3u8"
+    if not master.is_file():
+        return {"name": folder, "ok": False, "done": 0, "total": 0,
+                "error": "No published package to upload.",
+                "url": None}
+    files = _package_files(package_dir)
+    total = len(files)
+    done = 0
+    errors: list[str] = []
+    lock = threading.Lock()
+
+    def one(path: Path) -> None:
+        nonlocal done
+        rel = path.relative_to(package_dir).as_posix()
+        key = object_key(str(profile.get("prefix") or ""), folder, rel)
+        try:
+            payload = path.read_bytes()
+            put_object(profile, key, payload, content_type(path))
+        except (S3Error, OSError) as exc:
+            with lock:
+                if len(errors) < 5:
+                    errors.append(f"{rel}: {exc}")
+            return
+        with lock:
+            done += 1
+            current = done
+        if on_progress:
+            on_progress(current, total)
+
+    # ponytail: 4 workers. Segment uploads are latency-bound; raise this
+    # only if a long package is still waiting on the network.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(one, files))
+
+    url = playback_url(profile, folder) if not errors else None
+    return {
+        "name": folder,
+        "ok": not errors and done == total,
+        "done": done,
+        "total": total,
+        "error": "; ".join(errors) if errors else None,
+        "url": url,
+    }

@@ -2,6 +2,7 @@
 
 import os
 import stat
+import sys
 import threading
 import time
 from pathlib import Path
@@ -12,6 +13,10 @@ from controlroom import engine_paths
 from controlroom.engine_paths import EnginePaths
 from controlroom.runner import EngineBusy, EngineRunner
 from controlroom.tail import FileTail
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX engine launch semantics (WSL path is manual)")
 
 
 # --- engine_paths ---------------------------------------------------------

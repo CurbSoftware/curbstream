@@ -10,6 +10,13 @@ by running the relevant script.
 - `.env.example` - documented config template. Users copy it to `.env`.
 - `scripts/encode-batch.sh` - separate batch re-encoder producing plain files
   rather than HLS. Shares no code with `run.sh`.
+- `apps/desktop/` - Control Room, the PySide6 + QtWebEngine GUI that drives
+  both engines (never modifies them). Qt↔HTML contract: `apps/desktop/BRIDGE.md`.
+  On Windows the engines run inside WSL2 (`src/controlroom/wsl.py`).
+- `packaging/` - `appimage.sh` (Linux AppImage) and `windows.ps1` (portable
+  zip) builds, both bundling an engine copy under `share/`.
+- `.github/workflows/` - CI: tests, then both platform packages; releases on
+  `v*` tags.
 - `README.md` - user-facing docs and the full settings reference.
 - `video/` `hls/` `video-work/` `video-done/` - input, output, scratch, archive.
   All gitignored and generated at runtime.

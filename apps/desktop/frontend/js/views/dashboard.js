@@ -61,7 +61,11 @@ export async function render(root) {
 
   function renderStatus() {
     const missing = state.toolsMissing;
-    if (state.lastCheck) {
+    const plat = boot.platform;
+    if (plat && plat.backend === 'wsl' && !plat.available) {
+      chipEl.innerHTML = chip('err', 'WSL NOT READY', { lg: true });
+      ffmpegEl.textContent = plat.hint || plat.error || '';
+    } else if (state.lastCheck) {
       chipEl.innerHTML = state.lastCheck.ok
         ? chip('ok', 'SYSTEMS ONLINE', { lg: true })
         : chip('err', 'PROBLEMS FOUND', { lg: true });
@@ -102,6 +106,32 @@ export async function render(root) {
     })).join('');
   }
 
+  // additive bootstrap field (BRIDGE.md): present only on the Windows/WSL
+  // build. Guides setup when WSL or its tooling is missing.
+  function platformCard() {
+    const p = boot.platform;
+    if (!p || p.backend !== 'wsl') return '';
+    const ok = !!p.available;
+    const toolsMissing = Object.values(boot.tools || {}).some((t) => !t);
+    const rows = [laneRow({
+      label: 'WSL',
+      status: ok ? 'ok' : 'err',
+      detail: ok
+        ? `${p.distro || '?'}${p.version ? ` · WSL${p.version}` : ''}`
+        : (p.error || 'NOT READY').toUpperCase(),
+    })];
+    if (p.note) rows.push(laneRow({ label: 'NOTE', status: 'warn', detail: p.note }));
+    if (!ok || toolsMissing) {
+      rows.push(laneRow({
+        label: 'FIX',
+        status: 'idle',
+        detail: `${p.hint || 'wsl --install -d Ubuntu'} — then, inside the distro: sudo apt install ffmpeg python3`,
+      }));
+    }
+    return card({ num: '00', title: 'Windows backend', eyebrow: 'WSL2 · THE ENGINE RUNS INSIDE LINUX',
+                  children: `<div class="lane-list">${rows.join('')}</div>` });
+  }
+
   function renderCards() {
     // Paths + disk come from bootstrap (always fresh); the rest from the report.
     const roots = boot.roots || {};
@@ -125,6 +155,7 @@ export async function render(root) {
 
     if (!report) {
       cardsEl.innerHTML = [
+        platformCard(),
         card({ num: '01', title: 'Required commands', eyebrow: 'FFMPEG · FFPROBE · PYTHON3', children: `<div class="lane-list">${toolsFromBootstrap()}</div>` }),
         pendingCard('02', 'Hardware', 'ACCELERATORS PRESENT'),
         pendingCard('03', 'Video encoders', 'COMPILED IN / ACTUALLY USABLE'),
@@ -180,6 +211,7 @@ export async function render(root) {
     ]);
 
     cardsEl.innerHTML = [
+      platformCard(),
       card({ num: '01', title: 'Required commands', eyebrow: 'FFMPEG · FFPROBE · PYTHON3', children: `<div class="lane-list">${toolLanes}</div>` }),
       card({ num: '02', title: 'Hardware', eyebrow: 'ACCELERATORS PRESENT', children: `<div class="lane-list">${hwLanes}</div>` }),
       card({ num: '03', title: 'Video encoders', eyebrow: 'COMPILED IN / ACTUALLY USABLE', children: videoGroups }),

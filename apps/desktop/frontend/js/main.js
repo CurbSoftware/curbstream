@@ -15,7 +15,7 @@ import { bus, initShell } from './shell.js';
 
 const ROUTES = [
   { id: 'dashboard', exit: '01', label: 'SYSTEMS',     load: () => import('./views/dashboard.js') },
-  { id: 'routes',    exit: '02', label: 'ROUTES',      load: () => import('./views/routes.js') },
+  { id: 'routes',    exit: '02', label: 'CONVERT',     load: () => import('./views/routes.js') },
   { id: 'library',   exit: '03', label: 'LIBRARY',     load: () => import('./views/library.js') },
   { id: 'batch',     exit: '04', label: 'RE-ENCODER',  load: () => import('./views/batch.js') },
   { id: 'settings',  exit: '05', label: 'SETTINGS',    load: () => import('./views/settings.js') },

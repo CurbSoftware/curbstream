@@ -167,10 +167,20 @@ Everything a view needs on first paint.
   },
   "busy": false,
   "app_settings": {"engine_path": "", "ffmpeg_dir": "", "batch_values": {}},
+  "platform": null,
   "env_path": "/abs/repo/.env",
-  "env_writable": true
+  "env_writable": true,
+  "builtin_ladder": [
+    {"label": "240p", "height": 240, "width": 426,
+     "video_bitrate": "400k", "maxrate": "600k", "bufsize": "900k",
+     "audio_bitrate": "64k"}
+  ]
 }
 ```
+
+`builtin_ladder` is additive. It is the engine's built-in rendition table
+(label, height, width, bitrates), in ladder order. The conversion wizard
+uses it. One row is shown above; the real payload has every default tier.
 
 `engine.source`: `"auto"` (detected by walking up from the app) or
 `"setting"` (user set it via `setEnginePath`); when no engine was found,
@@ -179,6 +189,22 @@ cached; it is refreshed after each run/batch/verify and engine change. A
 missing root yields `{"error": "not found: /abs/path"}` instead of the usage
 fields. `app_settings.batch_values` holds the effective batch settings (same
 shape as `settingsGet().values.batch`).
+
+`platform` is **additive**: `null` everywhere except the Windows build,
+where it describes the WSL backend so the dashboard can guide setup:
+
+```json
+{"backend": "wsl2", "available": true, "distro": "Ubuntu",
+ "version": "2", "error": null, "hint": null}
+```
+
+**Windows backend note.** On Windows the engines run inside WSL; all path
+settings are engine-canonical Linux paths (a picked `C:\...` directory is
+stored as `/mnt/c/...`), while fields this bridge hands back for the GUI to
+open (`listInputs[].abs`, `packageDetail.master`/`path`, `logsList[].path`)
+are host paths (`C:\...` or `\\wsl.localhost\<distro>\...`). `runCheck`,
+`dryRun`, `launchRun` and `launchBatch` are refused with actionable
+`error` strings when WSL or its tooling is missing.
 
 **run.sh settings persist to the engine's `.env`; batch settings do not**
 (encode-batch.sh does not read `.env`) — they persist in the app settings and
@@ -403,6 +429,101 @@ Points the app at another engine checkout (a directory containing
 
 Native directory picker (cancelled → `""`). `current` is the dialog's
 starting directory (`""` = engine root).
+
+### `QString pickFile(QString current)` → `"/chosen/file"` or `""`
+
+Native file picker, same path translation as `pickDirectory`. Cancelled
+→ `""`.
+
+### `QString probeSources(QString path)`
+
+Probe one file or every allowed video under a directory. Does not read
+`INPUT_ROOT`. Each item is a `listInputs` row plus:
+
+```json
+{"convertible": true, "reason": null}
+```
+
+`convertible` is false when the extension is not one run.sh accepts, the
+probe failed, or there is no video stream. `reason` is a short sentence
+in that case (`null` when convertible). A missing path returns
+`{"root", "items": [], "error": "not found"}`.
+
+### `QString stageJob(QString items_json)`
+
+```json
+{"items": [{"src": "/abs/video.mp4", "name": "Beach"}]}
+```
+
+Symlinks only the chosen files into `WORK_ROOT/jobs/<id>/in/<name><ext>`.
+The link name is the HLS folder name. Originals are not copied.
+
+```json
+{"ok": true, "error": null, "input_root": "/abs/work/jobs/<id>/in"}
+```
+
+`input_root` is an engine path (WSL on Windows). Pass it as `INPUT_ROOT`
+on `launchRun`, with `ARCHIVE_SOURCE` `false`. The staged directory is
+removed when that run finishes. Duplicate names, empty names, and slashes
+return `ok: false` and create nothing.
+
+### `QString clearJob(QString input_root)` → `{"ok": true, "error": null}`
+
+Deletes that job directory. Refuses any path that is not
+`WORK_ROOT/jobs/<id>/in`.
+
+### `QString outputClash(QString spec_json)` → `{"existing": ["Beach"]}`
+
+`spec_json` is `{"dir": "/abs/hls", "names": ["Beach"]}`. Names whose
+folder already exists in `dir`. Replacing that folder is what a later
+publish does.
+
+### `QString s3Get()` / `QString s3Save(QString values_json)` / `QString s3Check()`
+
+Delivery credentials for an optional upload after a successful publish.
+Stored in `s3.json` (mode `0600`) next to `app.json`, never in the engine
+`.env`, and the secret is never returned.
+
+`s3Get` / the `profile` on a successful save:
+
+```json
+{"provider": "aws", "access_key_id": "AKIA...", "secret_set": true,
+ "bucket": "streams", "region": "us-east-1", "endpoint": "",
+ "account_id": "", "prefix": "videos", "public_base_url": "https://cdn.example.com",
+ "path_style": false}
+```
+
+`provider` is `aws`, `r2`, or `other`. `s3Save` accepts those fields plus
+`secret` (write-only). An empty `secret` keeps the saved one.
+
+`s3Check` is `HeadBucket`: `{"ok": true, "error": null}`.
+
+`QString s3ApplyCors()` writes the playback CORS rule (GET and HEAD, any
+origin, range headers exposed) with `PutBucketCors`. It replaces the
+bucket's existing CORS rules. `{"ok": true, "error": null}`.
+
+### `void uploadPackages(QString spec_json)` — async
+
+```json
+{"packages": [{"name": "Beach", "path": "/abs/hls/Beach"}]}
+```
+
+Refused with `reportReady("upload", {"ok": false, "error": "busy", "final": true, ...})`
+when an engine run or another upload is in flight. Otherwise each package
+emits
+
+```json
+{"name": "Beach", "done": 12, "total": 40, "ok": true,
+ "error": null, "url": null, "final": false}
+```
+
+and, when that package finishes, the same shape with `url` set (or `ok`
+false and `error` set). A package whose `master.m3u8` is missing is not
+uploaded. Then one summary:
+
+```json
+{"ok": true, "error": null, "final": true, "uploaded": 2, "failed": 0}
+```
 
 ### `void openPath(QString path)` / `void revealFile(QString path)`
 

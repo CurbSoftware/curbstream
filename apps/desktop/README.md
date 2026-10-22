@@ -56,3 +56,46 @@ remaining manual steps. Output:
 `packaging/videohls-controlroom-x86_64.AppImage` (gitignored, as is the
 AppDir); `packaging/icon-512.png` is committed.
 
+## Windows
+
+The GUI runs native on Windows; the engines run inside WSL2 (the Python
+side never needs a Windows ffmpeg). One-time setup:
+
+```powershell
+wsl --install -d Ubuntu                      # elevated PowerShell, then reboot
+wsl -d Ubuntu sudo apt install -y ffmpeg python3
+uv sync --extra dev                          # in apps/desktop
+uv run python -m controlroom
+```
+
+- **Paths are WSL-canonical**: settings hold Linux paths because that is
+  what run.sh sees. Directories picked in a dialog (`C:\...` or a
+  `\\wsl.localhost\...` browse) are stored translated (`/mnt/c/...` or the
+  in-distro path); the GUI reads logs, the library and disk usage back
+  through the matching Windows path.
+- **Distro selection**: the default distro is used; pin another via
+  `"wsl_distro": "Debian"` in `~/.config/videohls-controlroom/app.json`
+  (Linux: `$XDG_CONFIG_HOME/videohls-controlroom/app.json`).
+- **Cancellation** kills the WSL-side process group (`pkill -g`), not just
+  the wsl.exe relay, so no encode keeps running behind the GUI.
+- **Hardware**: nvenc works under WSL2 with recent NVIDIA drivers; vaapi
+  and videotoolbox do not apply on Windows. `--check` reports the truth.
+
+Build: `pwsh packaging/windows.ps1` (from anywhere; it locates itself)
+mirrors appimage.sh — QtSvg-rendered icon wrapped in an ICO, PyInstaller
+`--onedir --windowed`, the engine under `share/`, an offscreen screenshot
+smoke — and produces `packaging/videohls-controlroom-windows-x64.zip`, a
+portable zip: unpack and run, no installer. CI builds both platforms
+(`.github/workflows/release.yml`) on `v*` tags.
+
+**Manual test checklist** (GitHub's Windows runners cannot run WSL2, so
+the real engine path is not CI-covered): with WSL2 + Ubuntu + ffmpeg
+installed — run the systems check; encode the AGENTS.md lavfi clip with
+roots on `/mnt/c/...` and on `~/...`; cancel mid-encode and confirm
+`pgrep -f run.sh` is empty inside the distro; tail a log; verify a package
+from the library view; open one in a player.
+
+Known limits: roots on mapped network drives are not visible inside WSL;
+paths under the WSL filesystem (`~/...`) are read back over the 9p bridge,
+which is slower than `/mnt/c` for large library scans.
+

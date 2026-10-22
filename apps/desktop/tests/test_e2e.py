@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -32,9 +33,11 @@ from controlroom.runner import EngineRunner
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
-pytestmark = pytest.mark.skipif(
-    shutil.which("ffmpeg") is None, reason="ffmpeg not on PATH"
-)
+pytestmark = [
+    pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not on PATH"),
+    pytest.mark.skipif(sys.platform == "win32",
+                      reason="POSIX engine launch semantics (WSL path is manual)"),
+]
 
 CLIP_NAME = "Route 66 E2E.mp4"  # spaces are deliberate: they exercise safe_name
 PKG_NAME = "Route 66 E2E"  # published package dir keeps the source stem
@@ -290,3 +293,41 @@ def test_environment_beats_envfile(source_clip, tmp_path):
     assert rc == 0, "\n".join(lines[-30:])
     report = parsers.parse_dryrun("\n".join(lines))
     assert report.encoder in {"libsvtav1", "libaom-av1"}, report.encoder
+
+
+def test_symlink_package_uses_the_link_name(tmp_path):
+    """A staged rename publishes under the link name and archives the link,
+    not the file it points at."""
+    clip = tmp_path / "originals" / "vacation.mp4"
+    clip.parent.mkdir()
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-nostdin", "-y",
+         "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=2",
+         "-f", "lavfi", "-i", "sine=duration=2",
+         "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest",
+         str(clip)],
+        check=True, capture_output=True,
+    )
+    link = tmp_path / "in" / "Beach Day.mp4"
+    link.parent.mkdir()
+    link.symlink_to(clip)
+    rc, lines = run_engine({
+        "INPUT_ROOT": str(tmp_path / "in"),
+        "HLS_ROOT": str(tmp_path / "hls"),
+        "WORK_ROOT": str(tmp_path / "work"),
+        "PROCESSED_ROOT": str(tmp_path / "done"),
+        "HWACCEL": "none",
+        "ARCHIVE_SOURCE": "true",
+        "MIN_RESOLUTION_HEIGHT": "240",
+        "MAX_RESOLUTION_HEIGHT": "240",
+        "X264_PRESET": "ultrafast",
+        "PARALLEL_VIDEOS": "1",
+        "PARALLEL_RENDITIONS": "1",
+    })
+    assert rc == 0, "\n".join(lines[-40:])
+    assert (tmp_path / "hls" / "Beach Day" / "master.m3u8").is_file()
+    assert clip.is_file()
+    assert not link.exists()
+    archived = tmp_path / "done" / "Beach Day.mp4"
+    assert archived.is_symlink()
+    assert archived.resolve() == clip.resolve()

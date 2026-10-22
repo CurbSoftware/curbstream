@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
+from . import wsl
+
 
 @dataclass
 class MediaInfo:
@@ -23,9 +25,14 @@ class MediaInfo:
 
 
 def _run(ffprobe: str, path: Path, args: list[str], timeout: float) -> str:
-    """One ffprobe call; returns stdout, raises on any failure."""
+    """One ffprobe call; returns stdout, raises on any failure. On Windows
+    the probe runs inside WSL (the GUI has no Windows ffmpeg dependency)."""
+    target = wsl.to_wsl(str(path)) if wsl.IS_WINDOWS else str(path)
+    cmd = [ffprobe, "-v", "error", *args, target]
+    if wsl.IS_WINDOWS:
+        cmd = wsl.wrap_argv(cmd, wsl.distro())
     proc = subprocess.run(
-        [ffprobe, "-v", "error", *args, str(path)],
+        cmd,
         capture_output=True,
         text=True,
         timeout=timeout,
