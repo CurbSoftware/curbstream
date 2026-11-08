@@ -6,7 +6,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO_NAME="video-hls"
-DEST="/home/user/projects/published/${REPO_NAME}"
+PUBLISHED_ROOT="${PUBLISHED_ROOT:-/home/user/projects/published}"
+DEST="${PUBLISHED_ROOT}/curbstream-dev"
 GH_REPO="CurbSoftware/${REPO_NAME}"
 
 cd "$ROOT"
