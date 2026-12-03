@@ -49,10 +49,13 @@ def locate_engine(app_settings: dict) -> tuple[EnginePaths | None, str | None]:
         return EnginePaths(root=root, source="external"), None
 
     if getattr(sys, "frozen", False):  # PyInstaller bundle
-        root = Path(sys.prefix).parent / "share" / "videohls-controlroom" / "engine"
-        if (root / "run.sh").is_file():
-            return EnginePaths(root=root, source="bundled"), None
-        return None, f"bundled engine not found at {root}"
+        share = Path(sys.prefix).parent / "share"
+        for name in ("curbstream", "videohls-controlroom"):
+            root = share / name / "engine"
+            if (root / "run.sh").is_file():
+                return EnginePaths(root=root, source="bundled"), None
+        missing = share / "curbstream" / "engine"
+        return None, f"bundled engine not found at {missing}"
 
     # Dev checkout: walk up from this file until a directory holding
     # run.sh appears (src/controlroom/ -> apps/desktop -> repo root).

@@ -134,7 +134,7 @@ the mount, and it is not a path under any of these:
 
 - `/.mount_` (the FUSE mount)
 - `/tmp/appimage_extracted_` (the extract-and-run tree)
-- `/share/videohls-controlroom` (the installed copy)
+- `/share/curbstream` (the installed copy; older builds use `/share/videohls-controlroom`)
 
 `config.is_packaged_path` is true for those three shapes.
 `resolve_roots` then moves the packaged defaults:

@@ -180,7 +180,7 @@ def _shoot(app, window, view: str, url, png: Path) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="controlroom", description="Control Room — video-hls GUI")
+        prog="controlroom", description="Control Room - CurbStream GUI")
     parser.add_argument(
         "views", nargs="?", default=None, metavar="VIEW|all",
         help="screenshot mode: a view name, comma list, or 'all'")

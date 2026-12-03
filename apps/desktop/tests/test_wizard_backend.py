@@ -25,7 +25,7 @@ pytestmark = pytest.mark.skipif(
     reason=_pyside_unavailable_reason() or "unreachable",
 )
 
-MOUNT = "/tmp/.mount_CurbStreamTest/usr/share/videohls-controlroom/engine"
+MOUNT = "/tmp/.mount_CurbStreamTest/usr/share/curbstream/engine"
 
 
 @pytest.fixture()
@@ -42,7 +42,7 @@ def _install_packaged_engine(api, tmp_path, monkeypatch):
 
     home = tmp_path / "home"
     monkeypatch.setattr(config.Path, "home", staticmethod(lambda: home))
-    root = tmp_path / "mnt" / ".mount_CurbStreamTest" / "usr" / "share" / "videohls-controlroom" / "engine"
+    root = tmp_path / "mnt" / ".mount_CurbStreamTest" / "usr" / "share" / "curbstream" / "engine"
     root.mkdir(parents=True)
     (root / "run.sh").write_text("#!/bin/bash\nexit 0\n")
     (root / "scripts").mkdir()
@@ -107,7 +107,7 @@ def test_packaged_bootstrap_work_root_is_home_videos(api, tmp_path, monkeypatch)
     assert work == str(home / "Videos" / "curbstream")
     for key, path in boot["roots"].items():
         assert "/.mount_" not in path, key
-        assert "share/videohls-controlroom" not in path, key
+        assert "share/curbstream" not in path, key
         assert "appimage_extracted_" not in path, key
     assert boot["roots"]["hls"] == str(home / "Videos" / "curbstream" / "hls")
     assert boot["roots"]["state"] == str(home / "Videos" / "curbstream" / "state")
@@ -148,7 +148,7 @@ def test_packaged_launch_keeps_scratch_off_the_mount(api, tmp_path, monkeypatch)
     assert overrides["HWACCEL"] == "none"
     for value in overrides.values():
         assert "/.mount_" not in value
-        assert "share/videohls-controlroom" not in value
+        assert "share/curbstream" not in value
     assert base.is_dir()
 
 

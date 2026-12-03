@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 # ============================================================
-# video-hls - one-command adaptive-bitrate HLS pipeline.
+# curbstream - one-command adaptive-bitrate HLS pipeline.
 #
 #   1. Drop video(s) into $INPUT_ROOT (video/).
 #   2. Run:  ./run.sh
@@ -104,7 +104,7 @@ DO_CHECK=false
 
 usage() {
   cat <<EOF
-video-hls - turn any video into adaptive-bitrate HLS.
+curbstream - turn any video into adaptive-bitrate HLS.
 
 Usage: ./run.sh [options]
 
@@ -220,8 +220,8 @@ audio_encoder_for() {
 # ------------------------------------------------------------
 run_check() {
   local rc=0
-  echo "video-hls system check"
-  echo "======================"
+  echo "curbstream system check"
+  echo "======================="
   echo
 
   echo "Required commands:"
@@ -564,7 +564,7 @@ if (( total == 0 )); then
   exit 0
 fi
 
-echo "video-hls: $total video(s) to process"
+echo "curbstream: $total video(s) to process"
 echo "  encoder:  $VIDEO_ENCODER + $AUDIO_ENCODER  (segments: $SEGMENT_TYPE)"
 echo "  ladder:   $(printf '%s ' "${ACTIVE_LADDER[@]%% *}")"
 echo "  output:   $HLS_ROOT"

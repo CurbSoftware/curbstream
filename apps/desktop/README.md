@@ -1,6 +1,6 @@
 # Control Room
 
-Desktop GUI for the video-hls pipeline. PySide6 + QtWebEngine: a Python core
+Desktop GUI for the CurbStream pipeline. PySide6 + QtWebEngine: a Python core
 drives `../../run.sh` and `../../scripts/encode-batch.sh` (never modified,
 never reimplemented), and an HTML/CSS frontend renders inside an embedded
 Chromium view. Shipped as an AppImage via `../../packaging/appimage.sh`.
@@ -38,7 +38,7 @@ Builds the AppImage end to end and smoke-tests it:
 2. runs PyInstaller (`--onedir --windowed`) with the frontend and a copy
    of the engine (`run.sh`, `scripts/`, `.env.example`, `README.md` plus a
    generated `ENGINE_MANIFEST`: git commit, run.sh sha256, build date)
-   bundled under `share/videohls-controlroom/`, and hard-fails if
+   bundled under `share/curbstream/`, and hard-fails if
    `QtWebEngineProcess` was not collected,
 3. assembles the AppDir (launcher in `usr/bin`, `.desktop`, hicolor icon)
    and runs linuxdeploy (+ qt plugin, cached in `packaging/cache/`,
@@ -53,7 +53,7 @@ Needs the dev venv (`uv sync --extra dev`) and network on the first run
 for linuxdeploy; no FUSE required (`APPIMAGE_EXTRACT_AND_RUN` everywhere).
 Offline, the script still builds the bundle and AppDir and prints the
 remaining manual steps. Output:
-`packaging/videohls-controlroom-x86_64.AppImage` (gitignored, as is the
+`packaging/CurbStream-<version>-x86_64.AppImage` (gitignored, as is the
 AppDir); `packaging/icon-512.png` is committed.
 
 ## Windows
@@ -84,7 +84,7 @@ uv run python -m controlroom
 Build: `pwsh packaging/windows.ps1` (from anywhere; it locates itself)
 mirrors appimage.sh — QtSvg-rendered icon wrapped in an ICO, PyInstaller
 `--onedir --windowed`, the engine under `share/`, an offscreen screenshot
-smoke — and produces `packaging/videohls-controlroom-windows-x64.zip`, a
+smoke, and produces `packaging/curbstream-windows-x64.zip`, a
 portable zip: unpack and run, no installer. CI builds both platforms
 (`.github/workflows/release.yml`) on `v*` tags.
 

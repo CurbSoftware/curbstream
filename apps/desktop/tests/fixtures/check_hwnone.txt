@@ -1,5 +1,5 @@
-video-hls system check
-======================
+curbstream system check
+=======================
 
 Required commands:
   ffmpeg     OK   /home/you/.local/bin/ffmpeg
@@ -45,9 +45,9 @@ Active configuration:
   segment type:           mpegts
 
 Paths:
-  input   /home/you/projects/video-hls/video
-  output  /home/you/projects/video-hls/hls
-  work    /home/you/projects/video-hls/video-work
-  archive /home/you/projects/video-hls/video-done
+  input   /home/you/projects/curbstream/video
+  output  /home/you/projects/curbstream/hls
+  work    /home/you/projects/curbstream/video-work
+  archive /home/you/projects/curbstream/video-done
 
 Result: ready.

@@ -1,7 +1,7 @@
-video-hls: 1 video(s) to process
+curbstream: 1 video(s) to process
   encoder:  libx264 + aac  (segments: mpegts)
   ladder:   360p 480p 720p 1080p 
-  output:   /home/you/projects/video-hls/hls
+  output:   /home/you/projects/curbstream/hls
 
 Dry run - nothing will be encoded.
 

@@ -427,11 +427,11 @@ from the tables above, the ladder, dry-runs, the systems check, live logs,
 and a library of published packages - without a terminal. It never modifies
 or reimplements the scripts; it launches them and reads what they write.
 
-- **Linux**: download `videohls-controlroom-x86_64.AppImage` from
+- **Linux**: download `CurbStream-<version>-x86_64.AppImage` from
   [Releases](../../releases), make it executable, run it. Or build it:
   `packaging/appimage.sh`.
-- **Windows**: download `videohls-controlroom-windows-x64.zip` from
-  Releases, unpack, run `videohls-controlroom.exe`. The engines are bash, so
+- **Windows**: download `curbstream-windows-x64.zip` from
+  Releases, unpack, run `curbstream.exe`. The engines are bash, so
   Windows needs WSL2 first:
 
   ```powershell

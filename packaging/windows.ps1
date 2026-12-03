@@ -5,7 +5,7 @@
 # Mirrors packaging/appimage.sh step for step: render the icon, PyInstaller
 # onedir --windowed with the engine bundled under share/, relocate _internal/
 # share, write ENGINE_MANIFEST, smoke-test the frozen exe offscreen, then
-# package. Output is a portable zip (videohls-controlroom-windows-x64.zip) —
+# package. Output is a portable zip (curbstream-windows-x64.zip):
 # the AppImage philosophy: unpack anywhere and run, no installer.
 #
 # Requirements: apps/desktop/.venv (cd apps/desktop; uv sync --extra dev),
@@ -19,7 +19,7 @@ $REPO      = (Resolve-Path (Join-Path $PKG_DIR '..')).Path
 $DESKTOP_APP = Join-Path $REPO 'apps/desktop'
 $VENV_PY   = Join-Path $DESKTOP_APP '.venv/Scripts/python.exe'
 $PYINSTALLER = Join-Path $DESKTOP_APP '.venv/Scripts/pyinstaller.exe'
-$APP_NAME  = 'videohls-controlroom'
+$APP_NAME  = 'curbstream'
 $DIST      = Join-Path $DESKTOP_APP "dist/$APP_NAME"
 $SMOKE     = Join-Path $PKG_DIR 'smoke'
 $SHARE     = "share/$APP_NAME"

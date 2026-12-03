@@ -20,8 +20,8 @@ from PySide6.QtWidgets import QApplication
 
 from .api import Api
 
-APP_NAME = "videohls-controlroom"
-WINDOW_TITLE = "Control Room — video-hls"
+APP_NAME = "curbstream"
+WINDOW_TITLE = "Control Room - CurbStream"
 MIN_SIZE = (1440, 900)
 
 

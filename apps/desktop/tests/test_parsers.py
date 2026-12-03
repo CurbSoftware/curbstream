@@ -38,8 +38,8 @@ def test_check_ok_fixture():
         "audio_encoder": "aac",
         "segment_type": "mpegts",
     }
-    assert report.paths["output"] == "/home/you/projects/video-hls/hls"
-    assert report.paths["archive"] == "/home/you/projects/video-hls/video-done"
+    assert report.paths["output"] == "/home/you/projects/curbstream/hls"
+    assert report.paths["archive"] == "/home/you/projects/curbstream/video-done"
     by_name = {row.encoder: row for row in report.video_encoders}
     assert by_name["libx264"].status == "USABLE"
     assert by_name["libx264"].codec == "h264"
@@ -66,8 +66,8 @@ def test_check_av1_opus_variant():
 
 def test_check_synthetic_edges():
     text = (
-        "video-hls system check\n"
-        "======================\n"
+        "curbstream system check\n"
+        "=======================\n"
         "Required commands:\n"
         "  ffmpeg     OK   /usr/bin/ffmpeg\n"
         "  python3    MISSING\n"
@@ -113,7 +113,7 @@ def test_dryrun_fixture():
     assert report.audio_encoder == "aac"
     assert report.segment_type == "mpegts"
     assert report.ladder_labels == ["360p", "480p", "720p", "1080p"]
-    assert report.output_root == "/home/you/projects/video-hls/hls"
+    assert report.output_root == "/home/you/projects/curbstream/hls"
     (video,) = report.videos
     assert video.rel == "Route 66 Demo.mp4"
     assert video.source_height == 720
@@ -133,7 +133,7 @@ def test_dryrun_empty():
 
 def test_dryrun_unknown_height_and_nested_names():
     text = (
-        "video-hls: 2 video(s) to process\n"
+        "curbstream: 2 video(s) to process\n"
         "  encoder:  libsvtav1 + libopus  (segments: fmp4)\n"
         "  ladder:   360p 720p \n"
         "  output:   /srv/hls\n"

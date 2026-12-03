@@ -156,7 +156,7 @@ def _walk_to_output(ui):
     ui.click('[data-act="pick-dir"]')
     ui.wait("document.querySelector('#wz-body .wz-path')")
     picked = ui.js("document.querySelector('#wz-body .wz-path').textContent")
-    assert picked == "/opt/video-hls/hls", picked
+    assert picked == "/opt/curbstream/hls", picked
     ui.click("#wz-next")
     ui.wait("document.querySelector('[data-pick]')")
     choose = ui.view_text()
@@ -234,7 +234,7 @@ def _assert_output_layout(ui):
     ))
     assert rows["outCount"] == 1
     assert rows["outReadonly"] is True
-    assert rows["outValue"] == "/opt/video-hls/hls"
+    assert rows["outValue"] == "/opt/curbstream/hls"
     assert len(rows["rows"]) == 2
     for row in rows["rows"]:
         assert row["tag"] == "INPUT"
@@ -243,7 +243,7 @@ def _assert_output_layout(ui):
         assert row["flex"] == "column"
         assert row["nameHits"] == 1
         assert row["loneName"] is False
-        assert row["path"] == f"/opt/video-hls/hls/{row['name']}/master.m3u8"
+        assert row["path"] == f"/opt/curbstream/hls/{row['name']}/master.m3u8"
     return [row["name"] for row in rows["rows"]]
 
 
@@ -372,12 +372,12 @@ def _summary_and_start(ui):
     got = dict(pairs)
     assert got["Videos"] == "2"
     assert got["Sizes"] == "360p, 480p, 720p, 1080p"
-    assert got["Output"] == "/opt/video-hls/hls"
+    assert got["Output"] == "/opt/curbstream/hls"
     assert got["Encoder"] == "CPU"
     assert got["Upload"] == "Output folder only"
     masters = ui.js("document.querySelector('.wz-list').textContent")
-    assert "/opt/video-hls/hls/Route 66 Demo/master.m3u8" in masters
-    assert "/opt/video-hls/hls/Second Clip/master.m3u8" in masters
+    assert "/opt/curbstream/hls/Route 66 Demo/master.m3u8" in masters
+    assert "/opt/curbstream/hls/Second Clip/master.m3u8" in masters
     ui.click("#wz-start")
     ui.wait(
         "document.querySelector('#view').textContent.includes('QUEUED') || "

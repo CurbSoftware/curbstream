@@ -602,7 +602,7 @@ export async function render(root) {
           <p class="st-fhelp" data-tip="Bundled: the engine directory shipped alongside the app, found by walking up from the executable. External: any checkout containing run.sh, chosen below. The app never modifies run.sh or encode-batch.sh.">
             ${envWritable
               ? 'run.sh settings persist to the .env above — a minimal diff against the built-in defaults.'
-              : 'The engine root is read-only, so run.sh settings persist to ~/.config/videohls-control-room/ instead.'}
+              : 'The engine root is read-only, so run.sh settings persist to ~/.config/curbstream/ instead.'}
             The bundled engine travels with the app; an external one is any checkout containing run.sh — point at it below.
           </p>
           <div class="st-setrow">

@@ -412,6 +412,7 @@ def is_packaged_path(path) -> bool:
     text = str(path).replace("\\", "/")
     return (
         "/.mount_" in text
+        or "/share/curbstream" in text
         or "/share/videohls-controlroom" in text
         or "/tmp/appimage_extracted_" in text
     )
@@ -505,7 +506,7 @@ def resolve_roots(engine_root: Path, values: dict[str, str],
     when not overridden.
 
     When the engine root is the AppImage mount or the installed
-    share/videohls-controlroom tree, defaults that would be created inside
+    share/curbstream tree, defaults that would be created inside
     that tree are moved under ~/Videos/curbstream instead. An absolute path
     the user set outside the package is left alone.
 

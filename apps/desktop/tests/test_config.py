@@ -278,7 +278,7 @@ class TestResolveRoots:
 
     def test_packaged_defaults_use_the_home_videos_tree(self, tmp_path, monkeypatch):
         monkeypatch.setattr(config.Path, "home", staticmethod(lambda: tmp_path))
-        engine = "/tmp/.mount_CurbStoFkLIN/usr/bin/share/videohls-controlroom/engine"
+        engine = "/tmp/.mount_CurbStoFkLIN/usr/bin/share/curbstream/engine"
         roots = resolve_roots(engine, {})
         base = tmp_path / "Videos" / "curbstream"
         assert roots["work"] == base
@@ -289,18 +289,18 @@ class TestResolveRoots:
         assert roots["state"] == base / "state"
         assert roots["logs"] == base / "logs"
         assert all("/.mount_" not in str(path) for path in roots.values())
-        assert all("share/videohls-controlroom" not in str(path) for path in roots.values())
+        assert all("share/curbstream" not in str(path) for path in roots.values())
 
     def test_packaged_engine_keeps_an_outside_absolute_path(self, tmp_path, monkeypatch):
         monkeypatch.setattr(config.Path, "home", staticmethod(lambda: tmp_path))
-        engine = "/tmp/.mount_CurbStoFkLIN/usr/bin/share/videohls-controlroom/engine"
+        engine = "/tmp/.mount_CurbStoFkLIN/usr/bin/share/curbstream/engine"
         roots = resolve_roots(engine, {"HLS_ROOT": "/home/ubuntu/Videos/maammy"})
         assert roots["hls"] == Path("/home/ubuntu/Videos/maammy")
         assert roots["work"] == tmp_path / "Videos" / "curbstream"
 
     def test_installed_share_tree_is_packaged_too(self, tmp_path, monkeypatch):
         monkeypatch.setattr(config.Path, "home", staticmethod(lambda: tmp_path))
-        engine = "/opt/CurbStream/share/videohls-controlroom/engine"
+        engine = "/opt/CurbStream/share/curbstream/engine"
         roots = resolve_roots(engine, {})
         assert roots["work"] == tmp_path / "Videos" / "curbstream"
         batch = config.relocate_batch_path(
@@ -325,14 +325,14 @@ class TestResolveRoots:
         assert "~" not in root.as_posix()
         assert ".mount_" not in root.as_posix()
         assert "appimage_extracted_" not in root.as_posix()
-        assert "share/videohls-controlroom" not in root.as_posix()
+        assert "share/curbstream" not in root.as_posix()
         posix = config.user_media_root(PurePosixPath)
         assert posix == PurePosixPath(tmp_path.as_posix()) / "Videos" / "curbstream"
 
     def test_packaged_work_root_is_the_home_tree_itself(self, tmp_path, monkeypatch):
         """Work is ~/Videos/curbstream, not a video-work folder inside the mount."""
         monkeypatch.setattr(config.Path, "home", staticmethod(lambda: tmp_path))
-        engine = "/tmp/.mount_CurbStream/usr/share/videohls-controlroom/engine"
+        engine = "/tmp/.mount_CurbStream/usr/share/curbstream/engine"
         roots = resolve_roots(engine, {})
         base = tmp_path / "Videos" / "curbstream"
         assert roots["work"] == base
@@ -344,7 +344,7 @@ class TestResolveRoots:
 
     def test_extracted_appimage_tree_moves_off_the_mount(self, tmp_path, monkeypatch):
         monkeypatch.setattr(config.Path, "home", staticmethod(lambda: tmp_path))
-        engine = "/tmp/appimage_extracted_42/squashfs-root/usr/share/videohls-controlroom/engine"
+        engine = "/tmp/appimage_extracted_42/squashfs-root/usr/share/curbstream/engine"
         roots = resolve_roots(engine, {})
         assert roots["work"] == tmp_path / "Videos" / "curbstream"
         assert all("appimage_extracted_" not in str(path) for path in roots.values())
@@ -352,7 +352,7 @@ class TestResolveRoots:
 
     def test_packaged_explicit_work_root_outside_the_mount_stays(self, tmp_path, monkeypatch):
         monkeypatch.setattr(config.Path, "home", staticmethod(lambda: tmp_path))
-        engine = "/tmp/.mount_CurbStream/usr/share/videohls-controlroom/engine"
+        engine = "/tmp/.mount_CurbStream/usr/share/curbstream/engine"
         roots = resolve_roots(engine, {"WORK_ROOT": "/srv/jobs"})
         assert roots["work"] == Path("/srv/jobs")
         assert roots["encoded"] == Path("/srv/jobs/encoded")
@@ -361,9 +361,10 @@ class TestResolveRoots:
 
 @pytest.mark.parametrize("path, packaged", [
     ("/tmp/.mount_CurbStreamXYZ/usr/bin", True),
-    ("/opt/CurbStream/share/videohls-controlroom/engine", True),
+    ("/opt/CurbStream/share/curbstream/engine", True),
     ("/tmp/appimage_extracted_99/squashfs-root", True),
-    ("/srv/video-hls", False),
+    ("/opt/CurbStream/share/videohls-controlroom/engine", True),
+    ("/srv/curbstream", False),
     ("/srv/Videos/curbstream", False),
 ])
 def test_is_packaged_path(path, packaged):

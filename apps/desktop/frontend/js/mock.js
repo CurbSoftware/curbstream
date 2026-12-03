@@ -35,7 +35,7 @@ const clone = (v) => JSON.parse(JSON.stringify(v));
 // Fixtures — every root absolute, no home dirs, no personal names.
 // ---------------------------------------------------------------------------
 
-const REPO = '/opt/video-hls';
+const REPO = '/opt/curbstream';
 
 const TOOLS = {
   ffmpeg: '/usr/bin/ffmpeg',
@@ -140,8 +140,8 @@ const CHECK = {
 
 // Verbatim run.sh --check stream, as lineReady('check') delivers it.
 const CHECK_LINES = [
-  'video-hls system check',
-  '======================',
+  'curbstream system check',
+  '=======================',
   '',
   'Required commands:',
   `  ffmpeg     OK   ${TOOLS.ffmpeg}`,
@@ -423,7 +423,7 @@ function settingsSnapshot() {
 }
 
 const ENV_TEXT = [
-  '# video-hls configuration — managed by Control Room',
+  '# curbstream configuration, managed by Control Room',
   'VIDEO_CODEC=h264',
   'HWACCEL=auto',
   'QUALITY=28',
@@ -479,8 +479,8 @@ export async function runCheck() {
     return;
   }
   setState({ busy: true, kind: 'runsh', started: new Date().toISOString() });
-  line('check', 'video-hls system check');
-  line('check', '======================');
+  line('check', 'curbstream system check');
+  line('check', '=======================');
   for (let i = 0; i < CHECK_LINES.length; i++) {
     line('check', CHECK_LINES[i]);
     await sleep(45);
@@ -505,8 +505,8 @@ export async function dryRun(overrides = null) {
   }
   if (overrides) line('dryrun', `${now()} [INFO] overrides: ${JSON.stringify(overrides)}`);
   setState({ busy: true, kind: 'runsh', started: new Date().toISOString() });
-  line('dryrun', 'video-hls dry run');
-  line('dryrun', '================');
+  line('dryrun', 'curbstream dry run');
+  line('dryrun', '==================');
   await sleep(300);
   line('dryrun', `${now()} [INFO] [1/1] Route 66 Demo.mp4 (1280x720, 25 fps, audio=true)`);
   await sleep(240);

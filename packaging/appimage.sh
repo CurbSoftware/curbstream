@@ -17,7 +17,7 @@ PKG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$PKG_DIR/.." && pwd)"
 DESKTOP_APP="$REPO/apps/desktop"
 VENV_PY="$DESKTOP_APP/.venv/bin/python"
-APP_NAME="videohls-controlroom"
+APP_NAME="curbstream"
 DIST="$DESKTOP_APP/dist/$APP_NAME"
 APPDIR="$PKG_DIR/$APP_NAME.AppDir"
 CACHE="$PKG_DIR/cache"
@@ -115,7 +115,7 @@ write_apprun() {
 HERE="$(dirname "$(readlink -f "$0")")"
 export QTWEBENGINE_DISABLE_SANDBOX=1
 export QTWEBENGINE_CHROMIUM_FLAGS="${QTWEBENGINE_CHROMIUM_FLAGS:+$QTWEBENGINE_CHROMIUM_FLAGS }--no-sandbox --disable-dev-shm-usage"
-exec "$HERE/usr/bin/videohls-controlroom" "$@"
+exec "$HERE/usr/bin/curbstream" "$@"
 APPRUN
   chmod +x "$APPDIR/AppRun"
 }
@@ -140,7 +140,7 @@ assemble_appdir() {
 [Desktop Entry]
 Type=Application
 Name=Control Room
-Comment=Desktop control for the video-hls pipeline
+Comment=Desktop control for the CurbStream pipeline
 Exec=$APP_NAME
 Icon=$APP_NAME
 Categories=AudioVideo;Video;Utility;

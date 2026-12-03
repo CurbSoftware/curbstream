@@ -33,7 +33,7 @@ _RE_PATH = re.compile(r"^  (input|output|work|archive)\s+(\S+)$")
 _RE_RESULT = re.compile(r"^Result: (ready|problems found)")
 
 # --- run.sh --dry-run -------------------------------------------------------
-_RE_TOTAL = re.compile(r"^video-hls: (\d+) video\(s\) to process$")
+_RE_TOTAL = re.compile(r"^curbstream: (\d+) video\(s\) to process$")
 _RE_ENCODER = re.compile(r"^  encoder:\s+(.+?)\s+\+\s+(\S+)\s+\(segments: (\w+)\)$")
 _RE_LADDER = re.compile(r"^  ladder:\s+(.+)$")
 _RE_OUTPUT = re.compile(r"^  output:\s+(.+)$")
