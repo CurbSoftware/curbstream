@@ -5,7 +5,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-REPO_NAME="video-hls"
+REPO_NAME="curbstream"
 PUBLISHED_ROOT="${PUBLISHED_ROOT:-/home/user/projects/published}"
 DEST="${PUBLISHED_ROOT}/curbstream-dev"
 GH_REPO="CurbSoftware/${REPO_NAME}"
@@ -18,14 +18,14 @@ echo "No version in this project. Using tag ${tag} from current main."
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
-bundle="$stage/video-hls"
+bundle="$stage/$REPO_NAME"
 mkdir -p "$bundle/scripts"
 cp -a run.sh .env.example LICENSE README.md "$bundle/"
 cp -a scripts/encode-batch.sh "$bundle/scripts/"
 chmod +x "$bundle/run.sh" "$bundle/scripts/encode-batch.sh"
 
-archive="$stage/video-hls-${tag}.tar.gz"
-tar -C "$stage" -czf "$archive" video-hls
+archive="$stage/${REPO_NAME}-${tag}.tar.gz"
+tar -C "$stage" -czf "$archive" "$REPO_NAME"
 
 mkdir -p "$DEST"
 find "$DEST" -mindepth 1 -maxdepth 1 -exec rm -rf {} +

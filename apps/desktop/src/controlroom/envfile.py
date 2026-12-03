@@ -97,9 +97,8 @@ def env_file_path(engine_root: Path) -> Path:
     engine_root = Path(engine_root)
     if engine_root.is_dir() and os.access(engine_root, os.W_OK):
         return engine_root / ".env"
-    base = os.environ.get("XDG_CONFIG_HOME")
-    root = Path(base) if base else Path.home() / ".config"
-    return root / "videohls-controlroom" / "engine.env"
+    from .config import config_dir
+    return config_dir() / "engine.env"
 
 
 def _render(values: dict[str, str], specs: dict, header: str,

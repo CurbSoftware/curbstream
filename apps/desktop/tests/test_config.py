@@ -382,7 +382,7 @@ class TestAppSettings:
 
     def test_corrupt_file_yields_empty(self, tmp_path, monkeypatch):
         monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-        path = tmp_path / "videohls-controlroom" / "app.json"
+        path = tmp_path / "curbstream" / "app.json"
         path.parent.mkdir(parents=True)
         path.write_text("{not json")
         assert load_app_settings() == {}
@@ -391,4 +391,24 @@ class TestAppSettings:
         monkeypatch.setenv("XDG_CONFIG_HOME", "")
         monkeypatch.setattr(config.Path, "home", staticmethod(lambda: tmp_path))
         save_app_settings({"a": 1})
-        assert (tmp_path / ".config" / "videohls-controlroom" / "app.json").exists()
+        assert (tmp_path / ".config" / "curbstream" / "app.json").exists()
+
+    def test_legacy_directory_is_renamed_once(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+        legacy = tmp_path / "videohls-controlroom"
+        legacy.mkdir()
+        (legacy / "app.json").write_text('{"engine_path": "/repo"}\n')
+        assert load_app_settings() == {"engine_path": "/repo"}
+        assert (tmp_path / "curbstream" / "app.json").is_file()
+        assert not legacy.exists()
+
+    def test_existing_curbstream_directory_wins(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+        legacy = tmp_path / "videohls-controlroom"
+        legacy.mkdir()
+        (legacy / "app.json").write_text('{"from": "old"}\n')
+        current = tmp_path / "curbstream"
+        current.mkdir()
+        (current / "app.json").write_text('{"from": "new"}\n')
+        assert load_app_settings() == {"from": "new"}
+        assert (legacy / "app.json").is_file()

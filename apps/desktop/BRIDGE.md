@@ -548,7 +548,7 @@ library view (default `#/dashboard`). Re-render on `hashchange` and call
 
 ## App settings vs engine settings
 
-`app_settings` is the GUI's own JSON file (`~/.config/videohls-controlroom/
+`app_settings` is the GUI's own JSON file (`~/.config/curbstream/
 app.json`): `engine_path`, `ffmpeg_dir` (prepended to PATH so a bundled
 ffmpeg wins), `batch_values`. run.sh settings (`settingsSave`) write the
 engine's `.env` (or the config-dir fallback when the engine root is

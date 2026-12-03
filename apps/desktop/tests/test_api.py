@@ -47,7 +47,7 @@ pytestmark = pytest.mark.skipif(
 def api(tmp_path, monkeypatch, repo_root):
     """An Api bound to this checkout, with app settings redirected into
     tmp_path — config.py honours XDG_CONFIG_HOME, so the developer's real
-    ~/.config/videohls-controlroom/app.json is never touched."""
+    ~/.config/curbstream/app.json is never touched."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     from controlroom.api import Api  # imported late: env must be set first
 

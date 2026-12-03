@@ -137,7 +137,7 @@ def test_env_file_path(tmp_path, monkeypatch):
     config_home = tmp_path / "config"
     monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
     monkeypatch.setattr(os, "access", lambda *a, **k: False)
-    assert envfile.env_file_path(engine) == config_home / "videohls-controlroom" / "engine.env"
+    assert envfile.env_file_path(engine) == config_home / "curbstream" / "engine.env"
 
 
 def test_read_env_missing_file(tmp_path):

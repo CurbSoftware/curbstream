@@ -74,8 +74,8 @@ uv run python -m controlroom
   in-distro path); the GUI reads logs, the library and disk usage back
   through the matching Windows path.
 - **Distro selection**: the default distro is used; pin another via
-  `"wsl_distro": "Debian"` in `~/.config/videohls-controlroom/app.json`
-  (Linux: `$XDG_CONFIG_HOME/videohls-controlroom/app.json`).
+  `"wsl_distro": "Debian"` in `~/.config/curbstream/app.json`
+  (Linux: `$XDG_CONFIG_HOME/curbstream/app.json`).
 - **Cancellation** kills the WSL-side process group (`pkill -g`), not just
   the wsl.exe relay, so no encode keeps running behind the GUI.
 - **Hardware**: nvenc works under WSL2 with recent NVIDIA drivers; vaapi

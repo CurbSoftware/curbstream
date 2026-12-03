@@ -1,4 +1,4 @@
-# video-hls
+# CurbStream
 
 Turn any video into adaptive-bitrate HLS with one command.
 
@@ -7,8 +7,8 @@ Drop files into `video/`, run `./run.sh`, and get streaming-ready packages in
 cut at the same timestamps so players can switch tiers without stuttering.
 
 ```bash
-git clone https://github.com/CurbSoftware/video-hls.git
-cd video-hls
+git clone https://github.com/CurbSoftware/curbstream.git
+cd curbstream
 cp .env.example .env      # optional - defaults work as-is
 ./run.sh --check          # confirm ffmpeg and your encoders
 cp ~/Videos/talk.mp4 video/

@@ -544,10 +544,40 @@ def resolve_roots(engine_root: Path, values: dict[str, str],
     return relocate_packaged_roots(engine_root, roots, pathcls)
 
 
-def _app_settings_path() -> Path:
+CONFIG_DIR_NAME = "curbstream"
+LEGACY_CONFIG_DIR_NAME = "videohls-controlroom"
+
+
+def config_home() -> Path:
     base = os.environ.get("XDG_CONFIG_HOME")
-    root = Path(base) if base else Path.home() / ".config"
-    return root / "videohls-controlroom" / "app.json"
+    if base:
+        return Path(base)
+    return Path.home() / ".config"
+
+
+def config_dir() -> Path:
+    """Control Room config directory, ~/.config/curbstream by default.
+
+    The first lookup renames a leftover videohls-controlroom directory when
+    curbstream is not already present. A failed rename keeps using the old
+    directory so existing settings stay readable.
+    """
+    root = config_home()
+    current = root / CONFIG_DIR_NAME
+    if current.exists():
+        return current
+    legacy = root / LEGACY_CONFIG_DIR_NAME
+    if not legacy.is_dir():
+        return current
+    try:
+        legacy.rename(current)
+    except OSError:
+        return legacy
+    return current
+
+
+def _app_settings_path() -> Path:
+    return config_dir() / "app.json"
 
 
 def load_app_settings() -> dict:

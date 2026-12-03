@@ -52,9 +52,8 @@ class S3Error(Exception):
 
 
 def credentials_path() -> Path:
-    base = os.environ.get("XDG_CONFIG_HOME")
-    root = Path(base) if base else Path.home() / ".config"
-    return root / "videohls-controlroom" / "s3.json"
+    from .config import config_dir
+    return config_dir() / "s3.json"
 
 
 def content_type(path: str | Path) -> str:
