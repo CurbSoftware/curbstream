@@ -161,6 +161,9 @@ def _walk_to_output(ui):
     ui.wait("document.querySelector('[data-pick]')")
     choose = ui.view_text()
     assert "2 selected" in choose
+    assert "Scan subfolders" in choose
+    assert ui.js("document.querySelector('[data-act=scan-recursive]').checked") is True
+    assert "Keep the folder structure" in choose
     assert "Could not use" in choose
     assert "Audio only, no video stream." in choose
     assert "Could not read the file." in choose
@@ -200,7 +203,7 @@ def _walk_to_output(ui):
     )
     assert restored is False
     ui.click("#wz-next")
-    ui.wait("document.querySelector('.wz-name input')")
+    ui.wait("document.querySelector('.wz-name')")
 
 
 def _assert_output_layout(ui):
@@ -208,20 +211,11 @@ def _assert_output_layout(ui):
         """JSON.stringify((() => {
           const out = document.querySelector('#wz-out');
           const rows = [...document.querySelectorAll('.wz-name')].map((row) => {
-            const input = row.querySelector('input');
-            const path = input.nextElementSibling;
-            const name = input.value;
-            const hits = row.textContent.split(name).length - 1;
+            const path = row.querySelector('.wz-path');
             return {
-              tag: input.tagName,
-              name,
-              nextClass: path && path.className,
               path: path && path.textContent,
               flex: getComputedStyle(row).flexDirection,
               inputs: row.querySelectorAll('input').length,
-              nameHits: hits,
-              loneName: [...row.querySelectorAll('p,span,label,h2,h3,div')]
-                .some((el) => el.textContent.trim() === name),
             };
           });
           return {
@@ -236,59 +230,14 @@ def _assert_output_layout(ui):
     assert rows["outReadonly"] is True
     assert rows["outValue"] == "/opt/curbstream/hls"
     assert len(rows["rows"]) == 2
+    paths = []
     for row in rows["rows"]:
-        assert row["tag"] == "INPUT"
-        assert row["inputs"] == 1
-        assert row["nextClass"] == "wz-path"
+        assert row["inputs"] == 0
         assert row["flex"] == "column"
-        assert row["nameHits"] == 1
-        assert row["loneName"] is False
-        assert row["path"] == f"/opt/curbstream/hls/{row['name']}/master.m3u8"
-    return [row["name"] for row in rows["rows"]]
-
-
-def _reject_a_bad_folder_name(ui, names):
-    bad = json.loads(ui.js(
-        """JSON.stringify((() => {
-          const input = document.querySelector('[data-name]');
-          input.value = 'a/b';
-          input.dispatchEvent(new Event('input', {bubbles: true}));
-          return {
-            err: document.querySelector('[data-name-err]').textContent,
-            disabled: document.querySelector('#wz-next').disabled,
-          };
-        })())"""
-    ))
-    assert "slashes" in bad["err"]
-    assert bad["disabled"] is True
-    ui.js(
-        "(function(){\n"
-        "  const input = document.querySelector('[data-name]');\n"
-        f"  input.value = {json.dumps(names[0])};\n"
-        "  input.dispatchEvent(new Event('input', {bubbles: true}));\n"
-        "})()"
-    )
-    ui.wait("document.querySelector('#wz-next') && !document.querySelector('#wz-next').disabled")
-
-
-def _warn_when_the_folder_already_exists(ui, names):
-    ui.js(
-        "(function(){\n"
-        "  const input = document.querySelector('[data-name]');\n"
-        "  input.value = 'PressedMail Demo';\n"
-        "  input.dispatchEvent(new Event('input', {bubbles: true}));\n"
-        "})()"
-    )
-    ui.wait("document.querySelector('#view').textContent.includes('already in the output directory')")
-    ui.js(
-        "(function(){\n"
-        "  const input = document.querySelector('[data-name]');\n"
-        f"  input.value = {json.dumps(names[0])};\n"
-        "  input.dispatchEvent(new Event('input', {bubbles: true}));\n"
-        "})()"
-    )
-    ui.wait("!document.querySelector('#view').textContent.includes('already in the output directory')")
-    ui.wait("document.querySelector('#wz-next') && !document.querySelector('#wz-next').disabled")
+        assert row["path"].endswith("/master.m3u8")
+        paths.append(row["path"])
+    assert "/opt/curbstream/hls/Route 66 Demo/master.m3u8" in paths
+    assert "/opt/curbstream/hls/Second Clip/master.m3u8" in paths
 
 
 def _hardware_choose_cpu(ui):
@@ -299,6 +248,8 @@ def _hardware_choose_cpu(ui):
     )
     text = ui.view_text()
     assert "A GPU encoder is available (NVIDIA, VAAPI)" in text
+    assert "NVIDIA:" in text
+    assert "GeForce" in text
     ui.click('[data-hw="cpu"]')
     pressed = ui.js("document.querySelector('[data-hw=cpu]').getAttribute('aria-pressed')")
     assert pressed == "true"
@@ -306,56 +257,31 @@ def _hardware_choose_cpu(ui):
 
 def _delivery_then_leave_it_off(ui):
     ui.click("#wz-next")
-    ui.wait("document.querySelector('[data-act=delivery-toggle]')")
+    ui.wait("document.querySelector('#wz-account')")
     text = ui.view_text()
-    assert "keep the files in the output folder" in text
+    assert "unless you choose an account" in text
+    assert "S3-compatible" in text
     assert ui.js("document.querySelector('#wz-next').disabled") is False
     ui.js(
         "(function(){\n"
-        "  const box = document.querySelector('[data-act=delivery-toggle]');\n"
-        "  box.checked = true;\n"
-        "  box.dispatchEvent(new Event('change', {bubbles: true}));\n"
+        "  const sel = document.querySelector('#wz-account');\n"
+        "  sel.value = 'acct-demo';\n"
+        "  sel.dispatchEvent(new Event('change', {bubbles: true}));\n"
         "})()"
     )
     ui.wait("document.querySelector('[data-act=test-s3]')")
     assert ui.js("document.querySelector('#wz-next').disabled") is True
     assert "AllowedMethods" in ui.view_text()
-    filled = ui.js(
-        """(() => {
-          const set = (key, value) => {
-            const el = document.querySelector('[data-field="' + key + '"]');
-            if (!el) return 'missing ' + key;
-            el.value = value;
-            el.dispatchEvent(new Event('input', {bubbles: true}));
-            return 'ok';
-          };
-          const keys = ['access_key_id', 'secret', 'bucket'];
-          const results = keys.map((key) => set(key, key === 'secret' ? 's3cret' : 'streams'));
-          return results.join(',');
-        })()"""
-    )
-    assert filled == "ok,ok,ok", filled
-    assert ui.js("document.querySelector('#wz-next').disabled") is True
+    assert "Include the original video" in ui.view_text()
+    assert ui.js("document.querySelector('[data-field=bucket]').value") == "streams"
     ui.click('[data-act="test-s3"]')
     ui.wait("document.querySelector('#view').textContent.includes('Connection works.')")
     assert ui.js("document.querySelector('#wz-next').disabled") is False
-    ui.click('[data-provider="r2"]')
-    ui.wait("document.querySelector('[data-field=account_id]')")
-    assert ui.js("document.querySelector('#wz-next').disabled") is True
     ui.js(
         "(function(){\n"
-        "  const el = document.querySelector('[data-field=account_id]');\n"
-        "  el.value = 'abc123';\n"
-        "  el.dispatchEvent(new Event('input', {bubbles: true}));\n"
-        "})()"
-    )
-    ui.click('[data-act="test-s3"]')
-    ui.wait("document.querySelector('#view').textContent.includes('Connection works.')")
-    ui.js(
-        "(function(){\n"
-        "  const box = document.querySelector('[data-act=delivery-toggle]');\n"
-        "  box.checked = false;\n"
-        "  box.dispatchEvent(new Event('change', {bubbles: true}));\n"
+        "  const sel = document.querySelector('#wz-account');\n"
+        "  sel.value = '';\n"
+        "  sel.dispatchEvent(new Event('change', {bubbles: true}));\n"
         "})()"
     )
     ui.wait("!document.querySelector('[data-act=test-s3]')")
@@ -406,6 +332,7 @@ def _cpu_only_page(view, page):
     )
     text = ui.view_text()
     assert "No GPU encoder is available on this machine. This run uses the CPU." in text
+    assert "NVIDIA:" in text
     assert ui.js("document.querySelector('[data-hw]')") in (None, "")
     return "No GPU encoder is available on this machine. This run uses the CPU."
 
@@ -436,9 +363,7 @@ def _wizard_ui_main() -> int:
     app.processEvents()
     ui = _load(view, page, "mock=1")
     _walk_to_output(ui)
-    names = _assert_output_layout(ui)
-    _reject_a_bad_folder_name(ui, names)
-    _warn_when_the_folder_already_exists(ui, names)
+    _assert_output_layout(ui)
     _hardware_choose_cpu(ui)
     _delivery_then_leave_it_off(ui)
     summary = _summary_and_start(ui)

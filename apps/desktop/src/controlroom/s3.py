@@ -1,11 +1,11 @@
 """S3-compatible upload for finished HLS packages. Stdlib only.
 
 Objects are playlists and short segments, well under the 5 GB single-PUT
-limit. HeadBucket and PutObject use AWS Signature V4, which is what
-Amazon S3 and Cloudflare R2 both speak.
+limit. HeadBucket and PutObject use AWS Signature V4, which Amazon S3,
+Cloudflare R2, and other S3-compatible stores speak.
 
-Credentials live in s3.json mode 0600, next to the GUI's app.json, and are
-never returned to the page.
+Several accounts live in s3.json mode 0600, next to the GUI's app.json.
+Secrets are never returned to the page.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,6 +46,7 @@ _PUBLIC_KEYS = (
     "provider", "access_key_id", "bucket", "region", "endpoint",
     "account_id", "prefix", "public_base_url", "path_style",
 )
+_ACCOUNT_FIELDS = ("id", "label", *_PUBLIC_KEYS)
 
 
 class S3Error(Exception):
@@ -69,40 +71,91 @@ def load_raw(path: Path | None = None) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def public_profile(raw: dict | None = None) -> dict:
-    raw = raw if raw is not None else load_raw()
-    out = {key: raw.get(key) or "" for key in _PUBLIC_KEYS}
-    out["provider"] = out["provider"] if out["provider"] in _PROVIDERS else "aws"
-    out["path_style"] = bool(raw.get("path_style"))
-    out["secret_set"] = bool(raw.get("secret_access_key"))
+def _default_label(raw: dict) -> str:
+    provider = raw.get("provider") if raw.get("provider") in _PROVIDERS else "aws"
+    names = {"aws": "Amazon S3", "r2": "Cloudflare R2", "other": "S3"}
+    base = names.get(provider, "S3")
+    bucket = str(raw.get("bucket") or "").strip()
+    return f"{base} {bucket}".strip() if bucket else base
+
+
+def _clean_account(raw: dict, secret: str | None = None) -> dict:
+    provider = raw.get("provider") if raw.get("provider") in _PROVIDERS else "aws"
+    account_id = str(raw.get("id") or "").strip() or uuid.uuid4().hex[:12]
+    label = str(raw.get("label") or "").strip() or _default_label(raw)
+    region = str(raw.get("region") or "").strip()
+    if provider == "r2" and not region:
+        region = "auto"
+    if provider == "aws" and not region:
+        region = "us-east-1"
+    if secret is None:
+        secret = str(raw.get("secret_access_key") or "")
+    return {
+        "id": account_id,
+        "label": label,
+        "provider": provider,
+        "access_key_id": str(raw.get("access_key_id") or ""),
+        "bucket": str(raw.get("bucket") or ""),
+        "region": region,
+        "endpoint": str(raw.get("endpoint") or ""),
+        "account_id": str(raw.get("account_id") or ""),
+        "prefix": str(raw.get("prefix") or ""),
+        "public_base_url": str(raw.get("public_base_url") or ""),
+        "path_style": bool(raw.get("path_style")),
+        "secret_access_key": secret or "",
+    }
+
+
+def _legacy_account(raw: dict) -> dict | None:
+    if not any(raw.get(key) for key in (
+        "provider", "access_key_id", "bucket", "secret_access_key", "endpoint",
+        "account_id",
+    )):
+        return None
+    copied = dict(raw)
+    copied["id"] = str(raw.get("id") or "").strip() or "default"
+    return _clean_account(copied)
+
+
+def load_store(path: Path | None = None) -> dict:
+    """Accounts on disk. A file written by the old single profile is one account."""
+    raw = load_raw(path)
+    if not raw:
+        return {"accounts": []}
+    listed = raw.get("accounts")
+    if isinstance(listed, list):
+        accounts = []
+        for item in listed:
+            if isinstance(item, dict):
+                accounts.append(_clean_account(item))
+        return {"accounts": accounts}
+    legacy = _legacy_account(raw)
+    return {"accounts": [legacy] if legacy else []}
+
+
+def public_account(account: dict) -> dict:
+    out = {key: account.get(key) or "" for key in _ACCOUNT_FIELDS if key != "path_style"}
+    out["path_style"] = bool(account.get("path_style"))
+    out["secret_set"] = bool(account.get("secret_access_key"))
     return out
 
 
-def apply_update(current: dict, incoming: dict) -> dict:
-    """Merge a form into the stored profile. An empty secret keeps the old one."""
-    out = dict(current)
-    for key in _PUBLIC_KEYS:
-        if key in incoming and incoming[key] is not None:
-            out[key] = incoming[key]
-    if out.get("provider") not in _PROVIDERS:
-        out["provider"] = "aws"
-    out["path_style"] = bool(out.get("path_style"))
-    secret = incoming.get("secret")
-    if isinstance(secret, str) and secret != "":
-        out["secret_access_key"] = secret
-    return out
+def public_accounts(path: Path | None = None) -> list[dict]:
+    return [public_account(account) for account in load_store(path)["accounts"]]
 
 
-def save_raw(profile: dict, path: Path | None = None) -> None:
-    path = path or credentials_path()
+def _write_store(store: dict, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Drop anything the form is not allowed to persist (the public view's
-    # secret_set flag, for example) before the file hits disk.
-    stored = {key: profile.get(key) for key in (*_PUBLIC_KEYS, "secret_access_key")}
-    stored["provider"] = stored["provider"] if stored["provider"] in _PROVIDERS else "aws"
-    stored["path_style"] = bool(stored["path_style"])
-    stored["secret_access_key"] = stored.get("secret_access_key") or ""
-    payload = json.dumps(stored, indent=2, sort_keys=True) + "\n"
+    accounts = []
+    for account in store.get("accounts") or []:
+        if not isinstance(account, dict):
+            continue
+        cleaned = _clean_account(account)
+        stored = {key: cleaned.get(key) for key in (*_ACCOUNT_FIELDS, "secret_access_key")}
+        stored["path_style"] = bool(stored["path_style"])
+        stored["secret_access_key"] = stored.get("secret_access_key") or ""
+        accounts.append(stored)
+    payload = json.dumps({"accounts": accounts}, indent=2, sort_keys=True) + "\n"
     tmp = path.with_name(path.name + ".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
@@ -114,11 +167,62 @@ def save_raw(profile: dict, path: Path | None = None) -> None:
     os.chmod(path, 0o600)
 
 
-def save_public_update(incoming: dict, path: Path | None = None) -> dict:
+def save_account(incoming: dict, path: Path | None = None) -> dict:
+    """Create or update one account. An empty secret keeps the saved one."""
     path = path or credentials_path()
-    merged = apply_update(load_raw(path), incoming)
-    save_raw(merged, path)
-    return public_profile(merged)
+    store = load_store(path)
+    incoming = incoming if isinstance(incoming, dict) else {}
+    target_id = str(incoming.get("id") or "").strip()
+    current = next((item for item in store["accounts"] if item["id"] == target_id), None) if target_id else None
+    secret = incoming.get("secret")
+    if isinstance(secret, str) and secret != "":
+        secret_value = secret
+    elif current:
+        secret_value = current.get("secret_access_key") or ""
+    else:
+        secret_value = ""
+    merged = dict(current or {})
+    for key in _ACCOUNT_FIELDS:
+        if key in incoming and incoming[key] is not None:
+            merged[key] = incoming[key]
+    if not target_id:
+        merged["id"] = ""
+    account = _clean_account(merged, secret=secret_value)
+    if current:
+        store["accounts"] = [
+            account if item["id"] == current["id"] else item for item in store["accounts"]
+        ]
+    else:
+        store["accounts"].append(account)
+    _write_store(store, path)
+    return public_account(account)
+
+
+def delete_account(account_id: str, path: Path | None = None) -> list[dict]:
+    path = path or credentials_path()
+    store = load_store(path)
+    store["accounts"] = [item for item in store["accounts"] if item["id"] != account_id]
+    _write_store(store, path)
+    return public_accounts(path)
+
+
+def profile_for_job(account_id: str | None, bucket: str | None = None,
+                    prefix: str | None = None, path: Path | None = None) -> dict:
+    """The stored account, with this conversion's bucket and path applied."""
+    store = load_store(path)
+    chosen = str(account_id or "").strip()
+    if chosen:
+        account = next((item for item in store["accounts"] if item["id"] == chosen), None)
+    else:
+        account = store["accounts"][0] if len(store["accounts"]) == 1 else None
+    if not account:
+        raise S3Error("Choose an account.")
+    profile = dict(account)
+    if bucket is not None and str(bucket).strip():
+        profile["bucket"] = str(bucket).strip()
+    if prefix is not None:
+        profile["prefix"] = str(prefix)
+    return profile
 
 
 # ---------------------------------------------------------------- signing
@@ -392,10 +496,13 @@ def _package_files(root: Path) -> list[Path]:
 
 
 def upload_package(profile: dict, folder: str, package_dir: Path,
-                   on_progress=None) -> dict:
+                   on_progress=None, source: Path | None = None,
+                   include_source: bool = False) -> dict:
     """Upload one published package. Local files are left in place on failure.
 
-    on_progress(done, total) may be called from worker threads.
+    When include_source is set, the original video is uploaded after the
+    HLS files at <prefix>/<folder>/original/<filename>. on_progress(done,
+    total) may be called from worker threads.
     """
     master = package_dir / "master.m3u8"
     if not master.is_file():
@@ -403,7 +510,9 @@ def upload_package(profile: dict, folder: str, package_dir: Path,
                 "error": "No published package to upload.",
                 "url": None}
     files = _package_files(package_dir)
-    total = len(files)
+    original = Path(source) if include_source and source else None
+    missing_original = bool(include_source) and (original is None or not original.is_file())
+    total = len(files) + (1 if include_source else 0)
     done = 0
     errors: list[str] = []
     lock = threading.Lock()
@@ -431,6 +540,22 @@ def upload_package(profile: dict, folder: str, package_dir: Path,
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(one, files))
+
+    if missing_original:
+        if len(errors) < 5:
+            errors.append("original: The original video is missing.")
+    elif original is not None:
+        rel = f"original/{original.name}"
+        key = object_key(str(profile.get("prefix") or ""), folder, rel)
+        try:
+            put_object(profile, key, original.read_bytes(), content_type(original))
+        except (S3Error, OSError) as exc:
+            if len(errors) < 5:
+                errors.append(f"{rel}: {exc}")
+        else:
+            done += 1
+            if on_progress:
+                on_progress(done, total)
 
     url = playback_url(profile, folder) if not errors else None
     return {

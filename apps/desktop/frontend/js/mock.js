@@ -745,6 +745,14 @@ export async function pickFile(current = '') {
   return `${ROOTS.input}/Route 66 Demo.mp4`;
 }
 
+export async function pickFiles(current = '') {
+  await sleep(200);
+  return [
+    `${ROOTS.input}/Route 66 Demo.mp4`,
+    `${ROOTS.input}/Second Clip.mp4`,
+  ];
+}
+
 function probeItem(rel, extra = {}) {
   return {
     rel,
@@ -765,7 +773,9 @@ function probeItem(rel, extra = {}) {
 
 export async function probeSources(path) {
   await sleep(150);
-  const base = String(path || '');
+  const base = path && typeof path === 'object'
+    ? String((path.paths || [])[0] || '')
+    : String(path || '');
   if (/\.(mp4|mov|mkv|avi|webm|m4v|mpg|mpeg|ts|m2ts|flv|wmv)$/i.test(base)) {
     const rel = base.split('/').pop();
     return { root: base.replace(/\/[^/]+$/, ''), items: [probeItem(rel, { abs: base })], error: null };
@@ -789,11 +799,20 @@ export async function probeSources(path) {
   };
 }
 
+function mockPackageNameError(name) {
+  const n = String(name || '');
+  if (!n.trim() || n !== n.trim() || /[\\\u0000]/.test(n) || n.startsWith('/') || n.startsWith('\\')) {
+    return 'Use a folder name.';
+  }
+  if (n.split('/').some((part) => !part || part === '.' || part === '..')) return 'Use a folder name.';
+  return '';
+}
+
 export async function stageJob(spec) {
   const items = spec?.items || [];
   if (!items.length) return { ok: false, error: 'Choose at least one video.', input_root: null };
   const names = items.map((item) => item.name);
-  if (names.some((n) => !String(n || '').trim() || n === '.' || n === '..' || /[/\\]/.test(n))) {
+  if (names.some((n) => mockPackageNameError(n))) {
     return { ok: false, error: 'Use a folder name.', input_root: null };
   }
   if (new Set(names).size !== names.length) {
@@ -811,53 +830,94 @@ export async function outputClash(spec) {
   return { existing: names.filter((n) => n === 'PressedMail Demo') };
 }
 
-let s3profile = {
-  provider: 'aws', access_key_id: '', secret_set: false, bucket: '',
-  region: 'us-east-1', endpoint: '', account_id: '', prefix: '',
-  public_base_url: '', path_style: false,
-};
-let s3secret = '';
+let s3accounts = [{
+  id: 'acct-demo',
+  label: 'Demo bucket',
+  provider: 'aws',
+  access_key_id: 'AKIADEMO',
+  secret_set: true,
+  bucket: 'streams',
+  region: 'us-east-1',
+  endpoint: '',
+  account_id: '',
+  prefix: 'videos',
+  public_base_url: '',
+  path_style: false,
+}];
+const s3secrets = { 'acct-demo': 's3cret' };
+
+function publicAccounts() {
+  return s3accounts.map((account) => {
+    const copy = { ...account };
+    delete copy.secret;
+    return copy;
+  });
+}
 
 export async function s3Get() {
-  return clone(s3profile);
+  return { accounts: publicAccounts() };
 }
 
 export async function s3Save(values) {
   const secret = values?.secret || '';
-  const next = { ...values };
+  const next = { ...(values || {}) };
   delete next.secret;
-  s3profile = {
-    ...s3profile,
+  const id = next.id || `acct-${s3accounts.length + 1}`;
+  const existing = s3accounts.find((account) => account.id === id);
+  const account = {
+    ...(existing || {}),
     ...next,
-    secret_set: secret ? true : s3profile.secret_set,
+    id,
+    secret_set: secret ? true : !!(existing && existing.secret_set),
   };
-  if (secret) s3secret = secret;
-  return { ok: true, error: null, profile: clone(s3profile) };
+  delete account.secret;
+  if (existing) s3accounts = s3accounts.map((item) => (item.id === id ? account : item));
+  else s3accounts = s3accounts.concat([account]);
+  if (secret) s3secrets[id] = secret;
+  return { ok: true, error: null, account: { ...account }, accounts: publicAccounts() };
 }
 
-export async function s3ApplyCors() {
-  if (!s3profile.access_key_id || !s3profile.bucket || !s3profile.secret_set || !s3secret) {
-    return { ok: false, error: 'Enter an access key and a secret.' };
+export async function s3Delete(accountId) {
+  s3accounts = s3accounts.filter((account) => account.id !== accountId);
+  delete s3secrets[accountId];
+  return { ok: true, error: null, accounts: publicAccounts() };
+}
+
+function accountForJob(spec) {
+  const account = s3accounts.find((item) => item.id === spec?.account_id) || null;
+  if (!account || !account.secret_set || !s3secrets[account.id]) {
+    return { error: 'Enter an access key and a secret.' };
   }
+  const bucket = String(spec?.bucket || account.bucket || '').trim();
+  if (!bucket) return { error: 'Enter a bucket name.' };
+  if (account.provider === 'r2' && !account.account_id) {
+    return { error: 'Enter the Cloudflare account id.' };
+  }
+  if (account.provider === 'other' && !account.endpoint) {
+    return { error: 'Enter the S3 endpoint.' };
+  }
+  return { account, bucket };
+}
+
+export async function s3ApplyCors(spec) {
+  const job = accountForJob(spec);
+  if (job.error) return { ok: false, error: job.error };
   return { ok: true, error: null };
 }
 
-export async function s3Check() {
-  if (!s3profile.access_key_id || !s3profile.bucket || !s3profile.secret_set || !s3secret) {
-    return { ok: false, error: 'Enter an access key and a secret.' };
-  }
-  if (s3profile.provider === 'r2' && !s3profile.account_id) {
-    return { ok: false, error: 'Enter the Cloudflare account id.' };
-  }
+export async function s3Check(spec) {
+  const job = accountForJob(spec);
+  if (job.error) return { ok: false, error: job.error };
   return { ok: true, error: null };
 }
 
 export async function uploadPackages(spec) {
   const packages = spec?.packages || [];
+  const account = s3accounts.find((item) => item.id === spec?.account_id) || s3accounts[0] || {};
   let t = 0;
   for (const pkg of packages) {
-    const base = String(s3profile.public_base_url || '').replace(/\/$/, '');
-    const prefix = String(s3profile.prefix || '').replace(/^\/|\/$/g, '');
+    const base = String(account.public_base_url || '').replace(/\/$/, '');
+    const prefix = String(spec?.prefix ?? account.prefix ?? '').replace(/^\/|\/$/g, '');
     const key = [prefix, pkg.name, 'master.m3u8'].filter(Boolean).join('/');
     const url = base ? `${base}/${key}` : null;
     t += 180;

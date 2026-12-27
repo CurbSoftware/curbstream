@@ -47,3 +47,15 @@ This repo is public and was scrubbed of machine-specific data. Keep it that
 way: no absolute home paths, no personal directory names, no sample media in
 tracked files. `.env` is gitignored; put new settings in `.env.example` with a
 comment, and document them in the README's configuration tables.
+
+## Workspace quick reference
+
+<!-- workspace-quick-reference -->
+- Path: `/home/ubuntu/projects/open-curbstream-app`
+- Kind: Native HLS packaging tool
+- Install: `none`
+- Dev: `./run.sh`
+- Services: none
+- Ports: none
+- Layout: code at the project root. `assets/`, `notes/`, `docs/`, and `dev/` live inside the project where present.
+- Note: See README.md. Drop videos in video/ and read HLS output from hls/.

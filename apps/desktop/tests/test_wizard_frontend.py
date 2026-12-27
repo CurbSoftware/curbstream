@@ -102,6 +102,29 @@ def wizard():
       mb: fmtSize(155317760),
       gb: fmtSize(2 * 1024 * 1048576),
       dur: fmtDur(164.4),
+      flatA: assignNames([
+        {abs: '/v/b/clip.mp4', rel: 'b/clip.mp4'},
+        {abs: '/v/a/clip.mp4', rel: 'a/clip.mp4'},
+      ], false, '')['/v/a/clip.mp4'],
+      flatB: assignNames([
+        {abs: '/v/b/clip.mp4', rel: 'b/clip.mp4'},
+        {abs: '/v/a/clip.mp4', rel: 'a/clip.mp4'},
+      ], false, '')['/v/b/clip.mp4'],
+      treeName: assignNames([
+        {abs: '/v/trips/beach.mp4', rel: 'trips/beach.mp4'},
+      ], true, '/v')['/v/trips/beach.mp4'],
+      looseA: assignNames([
+        {abs: '/videos/a/one.mp4', rel: 'one.mp4'},
+        {abs: '/videos/b/two.mp4', rel: 'two.mp4'},
+      ], true, '')['/videos/a/one.mp4'],
+      nvidiaMissing: nvidiaNote({
+        hardware: [['NVIDIA', 'not detected (no nvidia-smi)']],
+        video_encoders: [{encoder: 'h264_vaapi', status: 'USABLE'}],
+      }, ['vaapi']),
+      nvidiaCard: nvidiaNote({
+        hardware: [['NVIDIA', 'NVIDIA GeForce RTX 3060']],
+        video_encoders: [{encoder: 'h264_nvenc', status: 'USABLE'}],
+      }, ['nvenc']),
     })
     """
     engine = QJSEngine()
@@ -143,6 +166,20 @@ def test_path_and_size_helpers(wizard):
     assert wizard["mb"].endswith("MB")
     assert wizard["gb"].endswith("GB")
     assert wizard["dur"] == "2:44"
+    assert wizard["flatA"] == "clip"
+    assert wizard["flatB"] == "clip-2"
+    assert wizard["treeName"] == "trips/beach"
+    assert wizard["looseA"] == "a/one"
+    assert "not detected" in wizard["nvidiaMissing"]
+    assert "GeForce" in wizard["nvidiaCard"]
+
+
+def test_source_picks_many_files_and_choose_can_scan_and_keep_folders():
+    src = ROUTES.read_text()
+    assert "Choose video files" in src
+    assert "Choose one video" not in src
+    assert "Scan subfolders" in src
+    assert "Keep the folder structure" in src
 
 
 def test_output_row_shows_the_folder_name_once_and_the_path_on_the_next_row():
@@ -164,6 +201,11 @@ def test_output_row_shows_the_folder_name_once_and_the_path_on_the_next_row():
     assert "joinPath(outputDir || 'output', name || '…')" in row
     assert 'id="wz-out"' in body
     assert "readonly" in body
+    fixed_at = body.index('data-fixed="1"')
+    fixed = body[fixed_at:body.index("</div>`;", fixed_at)]
+    assert "<input" not in fixed
+    assert "/master.m3u8" in fixed
+    assert "already in the output directory" in body
 
 
 def test_output_rows_stack_the_path_under_the_name():
@@ -190,10 +232,13 @@ def test_run_overrides_keep_originals_and_force_browser_codecs():
 
 def test_delivery_step_offers_s3_and_the_cors_policy():
     src = ROUTES.read_text()
-    assert "Upload finished packages" in src
-    assert "Amazon S3" in src
-    assert "Cloudflare R2" in src
-    assert "Other S3" in src
+    settings = (FRONTEND / "js" / "views" / "settings.js").read_text()
+    assert "Don't upload" in src
+    assert "any other S3-compatible service" in src
+    assert "Include the original video" in src
+    assert "Amazon S3" in settings
+    assert "Cloudflare R2" in settings
+    assert "Other S3-compatible" in settings
     assert '"AllowedMethods": ["GET", "HEAD"]' in src
     assert "Test connection" in src
     assert "Apply to this bucket" in src

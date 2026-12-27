@@ -21,12 +21,12 @@ const CORS_POLICY = `[
 ]`;
 
 const STEPS = [
-  { id: 'source', label: 'Source', line: 'Start with a folder of videos, or a single file.' },
+  { id: 'source', label: 'Source', line: 'Start with a folder of videos, or choose video files.' },
   { id: 'choose', label: 'Choose', line: 'These files can be converted. Uncheck any you want to leave out.' },
   { id: 'sizes', label: 'Resolutions', line: 'Each checked size becomes a stream in the package. A size taller than a video is skipped. The app does not enlarge a video to fill a size.' },
-  { id: 'output', label: 'Output', line: 'Each video is written as its own folder of HLS files. The folder name starts as the video name. Change it before converting.' },
+  { id: 'output', label: 'Output', line: 'Each video is written as its own folder of HLS files. One video can be renamed. Several videos keep a generated name.' },
   { id: 'hardware', label: 'Hardware', line: 'Use a GPU when this machine has one. Otherwise the CPU does the work.' },
-  { id: 'delivery', label: 'Delivery', line: 'Leave this off to keep the files in the output folder. Turn it on to upload each finished package to an S3 bucket, including Cloudflare R2.' },
+  { id: 'delivery', label: 'Delivery', line: 'Finished packages stay in the output folder unless you choose an account. An account can be Amazon S3, Cloudflare R2, or any other S3-compatible service.' },
   { id: 'convert', label: 'Convert', line: 'Check the plan, then start. Original files stay where they are.' },
 ];
 
@@ -64,15 +64,95 @@ function stemOf(rel) {
   return i > 0 ? base.slice(0, i) : base;
 }
 function joinPath(dir, name) {
-  return `${String(dir || '').replace(/[\\/]+$/, '')}/${name}`;
+  const root = String(dir || '').replace(/[\\/]+$/, '');
+  const rel = String(name || '').replace(/^[/\\]+/, '');
+  return `${root}/${rel}`;
 }
-function nameProblem(name, all) {
+function nameProblem(name, all, allowTree) {
   const n = String(name ?? '');
   if (n !== n.trim()) return 'The name cannot start or end with a space.';
   if (!n || n === '.' || n === '..') return 'Use a folder name.';
-  if (/[/\\\u0000]/.test(n)) return 'Folder names cannot contain slashes.';
+  if (/[\\\u0000]/.test(n) || n.startsWith('/') || n.startsWith('\\')) {
+    return 'Folder names cannot contain slashes.';
+  }
+  const parts = n.split('/');
+  if (!allowTree && parts.length > 1) return 'Folder names cannot contain slashes.';
+  if (parts.some((part) => !part || part === '.' || part === '..')) return 'Use a folder name.';
   if (all.filter((x) => x === n).length > 1) return 'Two videos would share this folder.';
   return '';
+}
+function stripExt(rel) {
+  const norm = String(rel || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const slash = norm.lastIndexOf('/');
+  const parent = slash >= 0 ? norm.slice(0, slash) : '';
+  let base = slash >= 0 ? norm.slice(slash + 1) : norm;
+  const dot = base.lastIndexOf('.');
+  if (dot > 0) base = base.slice(0, dot);
+  return parent ? `${parent}/${base}` : base;
+}
+function withSuffix(name, n) {
+  const slash = String(name).lastIndexOf('/');
+  if (slash >= 0) return `${name.slice(0, slash)}/${name.slice(slash + 1)}-${n}`;
+  return `${name}-${n}`;
+}
+function parentParts(abs) {
+  const parts = String(abs || '').replace(/\\/g, '/').split('/');
+  parts.pop();
+  return parts;
+}
+function commonParent(paths) {
+  const lists = paths.map(parentParts).filter((parts) => parts.length);
+  if (!lists.length) return '/';
+  const common = [];
+  const shortest = Math.min(...lists.map((parts) => parts.length));
+  for (let i = 0; i < shortest; i += 1) {
+    const piece = lists[0][i];
+    if (lists.every((parts) => parts[i] === piece)) common.push(piece);
+    else break;
+  }
+  if (!common.length || (common.length === 1 && common[0] === '')) return '/';
+  if (common[0] === '') return `/${common.slice(1).join('/')}`;
+  return common.join('/');
+}
+function isFsRoot(dir) {
+  return dir === '/' || /^[A-Za-z]:\/?$/.test(dir);
+}
+function assignNames(items, keepTree, root) {
+  const rows = (items || []).map((raw) => ({
+    abs: String(raw.abs || raw.src || ''),
+    rel: String(raw.rel || '').replace(/\\/g, '/'),
+  })).filter((row) => row.abs);
+  const common = keepTree && !root ? commonParent(rows.map((row) => row.abs)) : '';
+  const keyed = rows.map((row) => {
+    let key;
+    if (!keepTree) key = stemOf(row.rel || row.abs);
+    else if (root) key = stripExt(row.rel || stemOf(row.abs));
+    else if (isFsRoot(common)) {
+      const parent = parentParts(row.abs).pop() || '';
+      const stem = stemOf(row.abs);
+      key = parent ? `${parent}/${stem}` : stem;
+    } else {
+      const abs = row.abs.replace(/\\/g, '/');
+      const base = common.endsWith('/') ? common.slice(0, -1) : common;
+      const rel = abs.startsWith(`${base}/`) ? abs.slice(base.length + 1) : abs.split('/').pop();
+      key = stripExt(rel);
+    }
+    return { abs: row.abs, rel: row.rel || row.abs, key: key || 'video' };
+  });
+  keyed.sort((a, b) => a.rel.toLowerCase().localeCompare(b.rel.toLowerCase()));
+  const seen = new Set();
+  const out = {};
+  for (const row of keyed) {
+    let name = row.key;
+    let n = 2;
+    while (seen.has(name)) {
+      name = withSuffix(row.key, n);
+      n += 1;
+    }
+    seen.add(name);
+    out[row.abs] = name;
+  }
+  return out;
 }
 function usableGpu(report) {
   const found = [];
@@ -83,6 +163,15 @@ function usableGpu(report) {
     }
   }
   return found;
+}
+function nvidiaNote(report, gpus) {
+  const row = (report?.hardware || []).find((pair) => Array.isArray(pair) && pair[0] === 'NVIDIA');
+  if (!row) return '';
+  const detail = String(row[1] || '').trim();
+  if (!detail) return '';
+  const usable = (gpus || []).includes('nvenc');
+  if (usable || /not detected|not found/i.test(detail)) return `NVIDIA: ${detail}.`;
+  return `NVIDIA is present (${detail}), but its encoder is not usable on this machine.`;
 }
 
 export async function render(root) {
@@ -95,6 +184,9 @@ export async function render(root) {
   let source = null;
   let probe = null;
   let probing = false;
+  let probeToken = 0;
+  let recursive = true;
+  let keepTree = false;
   let selected = new Set();
   const tiers = new Set(['360p', '480p', '720p', '1080p']);
   let outputDir = boot.roots?.hls || '';
@@ -104,18 +196,16 @@ export async function render(root) {
   let hw = 'cpu';
   let hwTouched = false;
   let checkPending = false;
-  let deliveryOn = false;
-  let secretDraft = '';
+  let accounts = [];
+  let accountId = '';
+  let jobBucket = '';
+  let jobPrefix = '';
+  let includeSource = false;
   let deliveryOk = false;
   let deliverySig = '';
   let deliveryMsg = '';
   let deliveryBusy = false;
   let applyBusy = false;
-  let form = {
-    provider: 'aws', access_key_id: '', bucket: '', region: 'us-east-1',
-    endpoint: '', account_id: '', prefix: '', public_base_url: '',
-    path_style: true, secret_set: false,
-  };
   let deliveryLoaded = false;
   let phase = 'review'; // review | running | upload | done
   let live = null;
@@ -159,36 +249,48 @@ export async function render(root) {
     return chosenTiers().filter((t) => items.every((v) => t.height > (v.height || 0)));
   }
 
-  function syncNames() {
+  function selectedAccount() {
+    return accounts.find((account) => account.id === accountId) || null;
+  }
+  function syncNames(force) {
+    const items = selectedItems();
+    const root = source?.kind === 'dir' ? source.path : '';
+    const assigned = assignNames(items.map((it) => ({
+      abs: it.abs, rel: it.rel || it.abs,
+    })), keepTree, root);
     const next = {};
-    for (const it of selectedItems()) {
-      next[it.abs] = Object.prototype.hasOwnProperty.call(names, it.abs)
-        ? names[it.abs] : stemOf(it.rel || it.abs);
+    const single = items.length === 1;
+    for (const it of items) {
+      if (!force && single && Object.prototype.hasOwnProperty.call(names, it.abs)) {
+        next[it.abs] = names[it.abs];
+      } else {
+        next[it.abs] = assigned[it.abs] || stemOf(it.rel || it.abs);
+      }
     }
     names = next;
   }
 
   function formSignature() {
-    return JSON.stringify({ ...form, secret: secretDraft, on: deliveryOn });
+    return JSON.stringify({ accountId, bucket: jobBucket.trim() });
   }
   function deliveryReady() {
-    if (!deliveryOn) return true;
-    if (!form.access_key_id.trim() || !form.bucket.trim()) return false;
-    if (!secretDraft && !form.secret_set) return false;
-    if (form.provider === 'r2' && !form.account_id.trim()) return false;
-    if (form.provider === 'other' && !form.endpoint.trim()) return false;
-    if (form.provider !== 'r2' && !form.region.trim()) return false;
+    if (!accountId) return true;
+    if (!selectedAccount()) return false;
+    if (!jobBucket.trim()) return false;
     return deliveryOk && deliverySig === formSignature();
   }
 
   function stepValid() {
-    if (step === 0) return !!source?.path;
+    if (step === 0) {
+      if (source?.kind === 'dir') return !!source.path;
+      return !!(source?.paths && source.paths.length);
+    }
     if (step === 1) return !probing && selected.size > 0;
     if (step === 2) return tiers.size > 0 && stranded().length === 0;
     if (step === 3) {
       if (!outputDir) return false;
       const vals = nameValues();
-      return vals.length > 0 && vals.every((n) => !nameProblem(n, vals));
+      return vals.length > 0 && vals.every((n) => !nameProblem(n, vals, keepTree));
     }
     if (step === 4) return !checkPending;
     if (step === 5) return !deliveryBusy && deliveryReady();
@@ -235,16 +337,21 @@ export async function render(root) {
   }
 
   function sourceHtml() {
-    const picked = source
-      ? `<p class="wz-path">${esc(source.path)}</p>`
-      : '';
+    let picked = '';
+    if (source?.kind === 'dir') {
+      picked = `<p class="wz-path">${esc(source.path)}</p>`;
+    } else if (source?.paths?.length) {
+      const lines = source.paths.map((path) => `<li class="mono">${esc(path)}</li>`).join('');
+      const count = source.paths.length;
+      picked = `<p class="micro">${count} video${count === 1 ? '' : 's'}</p><ul class="wz-list">${lines}</ul>`;
+    }
     const path = STEPS.map((s, i) =>
       `<li><span class="micro">${i + 1} ${esc(s.label)}</span><span>${esc(s.line)}</span></li>`).join('');
     return `
       <p class="wz-line">${esc(STEPS[0].line)}</p>
       <div class="wz-choices">
         ${btn({ label: 'Choose a folder', kind: 'primary', attrs: 'data-act="pick-dir"' })}
-        ${btn({ label: 'Choose one video', kind: 'ghost', attrs: 'data-act="pick-file"' })}
+        ${btn({ label: 'Choose video files', kind: 'ghost', attrs: 'data-act="pick-files"' })}
       </div>
       ${picked}
       <ol class="wz-pathlist">${path}</ol>
@@ -266,7 +373,7 @@ export async function render(root) {
     if (!good.length && !bad.length) {
       return emptyState({
         code: '02', headline: 'No videos found',
-        guidance: 'Choose a folder that contains video files, or pick a single video.',
+        guidance: 'Choose a folder that contains video files, or pick videos.',
       });
     }
     const rows = good.map((it) => {
@@ -291,8 +398,14 @@ export async function render(root) {
           detail: it.reason || 'Could not read the file.',
         })).join('')}</div>`
       : '';
+    const scanBox = source?.kind === 'dir'
+      ? `<label class="wz-line"><input type="checkbox" data-act="scan-recursive" ${recursive ? 'checked' : ''}> Scan subfolders</label>`
+      : '';
+    const treeBox = `<label class="wz-line"><input type="checkbox" data-act="keep-tree" ${keepTree ? 'checked' : ''}> Keep the folder structure</label>`;
     return `
       <p class="wz-line">${esc(STEPS[1].line)}</p>
+      ${scanBox}
+      ${treeBox}
       <div class="wz-choices" style="margin-bottom:var(--s-4)">
         ${btn({ label: 'Select all', kind: 'ghost', attrs: 'data-act="all"' })}
         ${btn({ label: 'Clear', kind: 'ghost', attrs: 'data-act="none"' })}
@@ -332,18 +445,32 @@ export async function render(root) {
   }
 
   function outputHtml() {
+    const items = selectedItems();
     const vals = nameValues();
-    const rows = selectedItems().map((it) => {
+    const single = items.length === 1;
+    const rows = items.map((it) => {
       const name = names[it.abs] ?? '';
-      const problem = nameProblem(name, vals);
+      const problem = nameProblem(name, vals, keepTree);
       const clash = clashes.includes(name);
-      return `<div class="wz-name" data-name-row="${esc(it.abs)}">
+      const replaced = clash
+        ? '<p class="wz-line">A folder with this name is already in the output directory. The new package will replace it.</p>'
+        : '';
+      if (single) {
+        return `<div class="wz-name" data-name-row="${esc(it.abs)}">
           <input class="finput" data-name="${esc(it.abs)}" value="${esc(name)}" aria-label="Folder name for ${esc(it.rel || it.abs)}" style="${fitWidth(name)}">
           <p class="wz-path">${esc(joinPath(outputDir || 'output', name || '…'))}/master.m3u8</p>
           <p class="wz-err" data-name-err="${esc(it.abs)}">${esc(problem)}</p>
-          ${clash ? '<p class="wz-line">A folder with this name is already in the output directory. The new package will replace it.</p>' : ''}
+          ${replaced}
+      </div>`;
+      }
+      return `<div class="wz-name" data-fixed="1" data-name-row="${esc(it.abs)}">
+          <p class="wz-path">${esc(joinPath(outputDir || 'output', name || '…'))}/master.m3u8</p>
+          ${replaced}
       </div>`;
     }).join('');
+    const note = single
+      ? ''
+      : '<p class="wz-line">Folder names come from the file names. Matching names get a number. Keep the folder structure to use the path inside the source folder.</p>';
     return `
       <p class="wz-line">${esc(STEPS[3].line)}</p>
       <div class="wz-field">
@@ -353,6 +480,7 @@ export async function render(root) {
           ${btn({ label: 'Choose folder', kind: 'ghost', attrs: 'data-act="pick-out"' })}
         </div>
       </div>
+      ${note}
       ${rows}
     `;
   }
@@ -362,15 +490,18 @@ export async function render(root) {
       return `<p class="wz-line">Checking this machine for a GPU encoder.</p>`;
     }
     const gpus = usableGpu(state.lastCheck);
+    const note = nvidiaNote(state.lastCheck, gpus);
+    const extra = note ? `<p class="wz-line">${esc(note)}</p>` : '';
     if (!gpus.length) {
       const why = state.lastCheck
         ? 'No GPU encoder is available on this machine. This run uses the CPU.'
         : 'Could not confirm a GPU, so this run uses the CPU.';
-      return `<p class="wz-line">${esc(why)}</p>`;
+      return `<p class="wz-line">${esc(why)}</p>${extra}`;
     }
-    const names = gpus.map((k) => GPU_LABEL[k] || k).join(', ');
+    const labels = gpus.map((k) => GPU_LABEL[k] || k).join(', ');
     return `
-      <p class="wz-line">A GPU encoder is available (${esc(names)}). Use it, or stay on the CPU.</p>
+      <p class="wz-line">A GPU encoder is available (${esc(labels)}). Use it, or stay on the CPU.</p>
+      ${extra}
       <div class="wz-choices">
         <button type="button" class="tchip" data-hw="gpu" aria-pressed="${hw === 'gpu'}">Use the GPU</button>
         <button type="button" class="tchip" data-hw="cpu" aria-pressed="${hw === 'cpu'}">Use the CPU</button>
@@ -388,33 +519,17 @@ export async function render(root) {
   }
 
   function deliveryHtml() {
-    const on = deliveryOn;
-    const provider = form.provider;
-    const extra = provider === 'r2'
-      ? field('wz-account', 'Cloudflare account id', form.account_id, { key: 'account_id' })
-      : provider === 'other'
-        ? field('wz-endpoint', 'Endpoint', form.endpoint, { key: 'endpoint', placeholder: 'https://s3.example.com' }) +
-          field('wz-region', 'Region', form.region, { key: 'region' }) +
-          `<label class="wz-line"><input type="checkbox" data-field="path_style" ${form.path_style ? 'checked' : ''}> Path-style addresses</label>`
-        : field('wz-region', 'Region', form.region, { key: 'region' });
-    const secretPh = form.secret_set && !secretDraft ? 'Saved on this machine' : '';
-    return `
-      <p class="wz-line">${esc(STEPS[5].line)}</p>
-      <label class="wz-line"><input type="checkbox" data-act="delivery-toggle" ${on ? 'checked' : ''}> Upload finished packages</label>
-      ${on ? `
-        <div class="wz-tiers" style="margin-bottom:var(--s-5)">
-          ${['aws', 'r2', 'other'].map((p) => {
-            const label = p === 'aws' ? 'Amazon S3' : p === 'r2' ? 'Cloudflare R2' : 'Other S3';
-            return `<button type="button" class="tchip" data-provider="${p}" aria-pressed="${provider === p}">${label}</button>`;
-          }).join('')}
-        </div>
-        ${field('wz-key', 'Access key', form.access_key_id, { key: 'access_key_id' })}
-        ${field('wz-secret', 'Secret key', secretDraft, { key: 'secret', secret: true, placeholder: secretPh })}
-        ${field('wz-bucket', 'Bucket', form.bucket, { key: 'bucket' })}
-        ${extra}
-        ${field('wz-prefix', 'Key prefix (optional)', form.prefix, { key: 'prefix', placeholder: 'videos' })}
-        ${field('wz-public', 'Public base URL (optional)', form.public_base_url, { key: 'public_base_url', placeholder: 'https://cdn.example.com/videos' })}
-        <p class="wz-line">The playback URL is the public base, then the prefix, the folder, and master.m3u8. If the website is on another address, the bucket has to allow GET and HEAD. Apply to this bucket replaces its CORS rules with the policy below. Replace * with the website's address in the policy first when other sites should not read the files.</p>
+    const account = selectedAccount();
+    const options = [`<option value="">Don't upload</option>`].concat(accounts.map((item) =>
+      `<option value="${esc(item.id)}" ${item.id === accountId ? 'selected' : ''}>${esc(item.label || 'Account')}</option>`));
+    const empty = accounts.length
+      ? ''
+      : '<p class="wz-line">Add an account in Settings to upload finished packages.</p>';
+    const fields = account ? `
+        ${field('wz-bucket', 'Bucket', jobBucket, { key: 'bucket' })}
+        ${field('wz-prefix', 'Path', jobPrefix, { key: 'prefix', placeholder: 'videos' })}
+        <label class="wz-line"><input type="checkbox" data-act="include-source" ${includeSource ? 'checked' : ''}> Include the original video</label>
+        <p class="wz-line">The playback URL is the account's public base, then the path, the folder, and master.m3u8. If the website is on another address, the bucket has to allow GET and HEAD. Apply to this bucket replaces its CORS rules with the policy below. Replace * with the website's address in the policy first when other sites should not read the files.</p>
         <pre class="wz-cors">${esc(CORS_POLICY)}</pre>
         <div class="wz-choices" style="margin-bottom:var(--s-4)">
           ${btn({ label: 'Copy CORS policy', kind: 'ghost', attrs: 'data-act="copy-cors"' })}
@@ -424,7 +539,14 @@ export async function render(root) {
           ${btn({ label: deliveryBusy ? 'Testing' : 'Test connection', kind: 'ghost', attrs: 'data-act="test-s3"', disabled: deliveryBusy })}
           ${deliveryMsg ? `<span class="micro">${esc(deliveryMsg)}</span>` : ''}
         </div>
-      ` : ''}
+      ` : empty;
+    return `
+      <p class="wz-line">${esc(STEPS[5].line)}</p>
+      <div class="wz-field">
+        <label class="micro" for="wz-account">Upload</label>
+        <select id="wz-account" class="finput" data-act="pick-account" style="max-width:28rem">${options.join('')}</select>
+      </div>
+      ${fields}
     `;
   }
 
@@ -434,8 +556,9 @@ export async function render(root) {
     const hwLine = hw === 'gpu' && gpu.length
       ? `GPU (${gpu.map((k) => GPU_LABEL[k] || k).join(', ')})`
       : 'CPU';
-    const deliver = deliveryOn
-      ? `${form.provider === 'r2' ? 'Cloudflare R2' : form.provider === 'other' ? 'S3' : 'Amazon S3'} · ${form.bucket}`
+    const account = selectedAccount();
+    const deliver = account
+      ? `${account.label || 'Account'} · ${jobBucket}${jobPrefix ? `/${jobPrefix}` : ''}`
       : 'Output folder only';
     const list = items.map((it) => `<li class="mono">${esc(joinPath(outputDir, names[it.abs]))}/master.m3u8</li>`).join('');
     return `
@@ -568,27 +691,34 @@ export async function render(root) {
     deliveryLoaded = true;
     try {
       const saved = await api.s3Get();
-      if (saved && !saved.error) {
-        form = { ...form, ...saved, secret_set: !!saved.secret_set };
-        if (!form.region && form.provider !== 'r2') form.region = 'us-east-1';
-      }
-    } catch { /* empty form is fine */ }
+      accounts = Array.isArray(saved?.accounts) ? saved.accounts : [];
+      if (accountId && !accounts.some((account) => account.id === accountId)) accountId = '';
+    } catch { /* an empty list still lets the run stay local */ }
     if (step === 5) paint();
   }
 
-  function deliveryPayload() {
-    return {
-      provider: form.provider,
-      access_key_id: form.access_key_id,
-      bucket: form.bucket,
-      region: form.region,
-      endpoint: form.endpoint,
-      account_id: form.account_id,
-      prefix: form.prefix,
-      public_base_url: form.public_base_url,
-      path_style: !!form.path_style,
-      secret: secretDraft,
-    };
+  function probePayload() {
+    if (source?.kind === 'dir') return { paths: [source.path], recursive };
+    return { paths: source?.paths || [], recursive: false };
+  }
+
+  async function runProbe() {
+    const token = ++probeToken;
+    const payload = probePayload();
+    probing = true;
+    probe = null;
+    paint();
+    let report = null;
+    try { report = await api.probeSources(payload); }
+    catch (err) {
+      report = { root: '', items: [], error: String(err?.message || err) };
+    }
+    if (token !== probeToken) return;
+    probe = report || { items: [], error: 'Could not check the videos.' };
+    probing = false;
+    selected = new Set(convertible().map((it) => it.abs));
+    syncNames(true);
+    paint();
   }
 
   function runOverrides(inputRoot) {
@@ -612,21 +742,8 @@ export async function render(root) {
   async function goNext() {
     if (!stepValid()) return;
     if (step === 0) {
-      const path = source.path;
       step = 1;
-      probing = true;
-      probe = null;
-      paint();
-      let report = null;
-      try { report = await api.probeSources(path); } catch (err) {
-        report = { root: path, items: [], error: String(err?.message || err) };
-      }
-      if (source?.path !== path) return;
-      probe = report || { items: [], error: 'Could not check the videos.' };
-      probing = false;
-      selected = new Set(convertible().map((it) => it.abs));
-      syncNames();
-      paint();
+      await runProbe();
       return;
     }
     step += 1;
@@ -712,8 +829,17 @@ export async function render(root) {
     const packages = selectedItems().map((it) => ({
       name: names[it.abs],
       path: joinPath(outputDir, names[it.abs]),
+      source: it.abs,
     }));
-    try { await api.uploadPackages({ packages }); }
+    try {
+      await api.uploadPackages({
+        account_id: accountId,
+        bucket: jobBucket,
+        prefix: jobPrefix,
+        include_source: includeSource,
+        packages,
+      });
+    }
     catch (err) {
       uploadFinal = { ok: false, error: String(err?.message || err), final: true };
       phase = 'done';
@@ -727,7 +853,7 @@ export async function render(root) {
     const succeeded = r?.succeeded || 0;
     phase = 'done';
     paint();
-    if (deliveryOn && !cancelled && succeeded > 0) beginUpload();
+    if (accountId && !cancelled && succeeded > 0) beginUpload();
   }
 
   async function start() {
@@ -737,15 +863,6 @@ export async function render(root) {
     live = null;
     runReport = null;
     paint();
-    if (deliveryOn) {
-      const saved = await api.s3Save(deliveryPayload());
-      if (!saved?.ok) {
-        phase = 'review';
-        startError = saved?.error || 'Could not save the delivery settings.';
-        paint();
-        return;
-      }
-    }
     const items = selectedItems().map((it) => ({ src: it.abs, name: names[it.abs] }));
     const staged = await api.stageJob({ items });
     if (!staged?.ok) {
@@ -787,21 +904,16 @@ export async function render(root) {
     });
   }
 
+  function deliveryJob() {
+    return { account_id: accountId, bucket: jobBucket.trim(), prefix: jobPrefix };
+  }
+
   async function applyCors() {
     deliveryBusy = true;
     applyBusy = true;
     deliveryMsg = '';
     paint();
-    const saved = await api.s3Save(deliveryPayload());
-    if (!saved?.ok) {
-      deliveryBusy = false;
-      applyBusy = false;
-      deliveryMsg = saved?.error || 'Could not save those settings.';
-      paint();
-      return;
-    }
-    if (saved.profile) form.secret_set = !!saved.profile.secret_set;
-    const res = await api.s3ApplyCors();
+    const res = await api.s3ApplyCors(deliveryJob());
     deliveryBusy = false;
     applyBusy = false;
     deliveryMsg = res?.ok
@@ -815,15 +927,7 @@ export async function render(root) {
     deliveryMsg = '';
     deliveryOk = false;
     paint();
-    const saved = await api.s3Save(deliveryPayload());
-    if (!saved?.ok) {
-      deliveryBusy = false;
-      deliveryMsg = saved?.error || 'Could not save those settings.';
-      paint();
-      return;
-    }
-    if (saved.profile) form.secret_set = !!saved.profile.secret_set;
-    const res = await api.s3Check();
+    const res = await api.s3Check(deliveryJob());
     deliveryBusy = false;
     deliveryOk = !!res?.ok;
     deliverySig = formSignature();
@@ -844,7 +948,10 @@ export async function render(root) {
     uploadFinal = null;
     startError = '';
     stagingRoot = null;
-    secretDraft = '';
+    accountId = '';
+    jobBucket = '';
+    jobPrefix = '';
+    includeSource = false;
     deliveryOk = false;
     paint();
   }
@@ -867,11 +974,19 @@ export async function render(root) {
     if (e.target.closest('#wz-cancel')) { api.cancelRun().catch(() => {}); return; }
     if (act === 'back') { goBack(); return; }
     if (act === 'another') { resetAnother(); return; }
-    if (act === 'pick-dir' || act === 'pick-file') {
-      const pick = act === 'pick-dir' ? api.pickDirectory(outputDir || boot.roots?.input || '') : api.pickFile(boot.roots?.input || '');
-      pick.then((path) => {
-        if (!path) return;
-        source = { kind: act === 'pick-dir' ? 'dir' : 'file', path };
+    if (act === 'pick-dir' || act === 'pick-files') {
+      const pick = act === 'pick-dir'
+        ? api.pickDirectory(outputDir || boot.roots?.input || '')
+        : api.pickFiles(boot.roots?.input || '');
+      pick.then((picked) => {
+        if (act === 'pick-dir') {
+          if (!picked) return;
+          source = { kind: 'dir', path: picked };
+        } else {
+          const paths = Array.isArray(picked) ? picked.filter(Boolean) : [];
+          if (!paths.length) return;
+          source = { kind: 'files', paths };
+        }
         probe = null;
         selected = new Set();
         names = {};
@@ -917,14 +1032,6 @@ export async function render(root) {
       paint();
       return;
     }
-    const provider = e.target.closest('[data-provider]');
-    if (provider) {
-      form.provider = provider.dataset.provider;
-      if (form.provider === 'r2') form.region = 'auto';
-      if (form.provider === 'aws' && (!form.region || form.region === 'auto')) form.region = 'us-east-1';
-      deliveryOk = false;
-      paint();
-    }
   }, { signal: ac.signal });
 
   root.addEventListener('change', (e) => {
@@ -936,16 +1043,30 @@ export async function render(root) {
       paint();
       return;
     }
-    if (e.target.matches('[data-act="delivery-toggle"]')) {
-      deliveryOn = e.target.checked;
-      deliveryOk = false;
+    if (e.target.matches('[data-act="scan-recursive"]')) {
+      recursive = e.target.checked;
+      runProbe();
+      return;
+    }
+    if (e.target.matches('[data-act="keep-tree"]')) {
+      keepTree = e.target.checked;
+      syncNames(true);
       paint();
       return;
     }
-    if (e.target.matches('[data-field="path_style"]')) {
-      form.path_style = e.target.checked;
+    if (e.target.matches('[data-act="pick-account"]')) {
+      accountId = e.target.value;
+      const account = selectedAccount();
+      jobBucket = account?.bucket || '';
+      jobPrefix = account?.prefix || '';
+      includeSource = false;
       deliveryOk = false;
-      paintFoot();
+      deliveryMsg = '';
+      paint();
+      return;
+    }
+    if (e.target.matches('[data-act="include-source"]')) {
+      includeSource = e.target.checked;
     }
   }, { signal: ac.signal });
 
@@ -956,7 +1077,7 @@ export async function render(root) {
       const vals = nameValues();
       for (const input of body.querySelectorAll('[data-name]')) {
         const err = body.querySelector(`[data-name-err="${CSS.escape(input.dataset.name)}"]`);
-        if (err) err.textContent = nameProblem(names[input.dataset.name] ?? input.value, vals);
+        if (err) err.textContent = nameProblem(names[input.dataset.name] ?? input.value, vals, keepTree);
         input.style.width = `max(100%, ${Math.max(input.value.length + 4, 12)}ch)`;
         const row = input.closest('.wz-name');
         const preview = row?.querySelector('.wz-path');
@@ -967,10 +1088,13 @@ export async function render(root) {
       return;
     }
     const fieldEl = e.target.closest('[data-field]');
-    if (!fieldEl || fieldEl.dataset.field === 'path_style') return;
-    if (fieldEl.dataset.field === 'secret') secretDraft = fieldEl.value;
-    else form[fieldEl.dataset.field] = fieldEl.value;
-    deliveryOk = false;
+    if (!fieldEl) return;
+    if (fieldEl.dataset.field === 'bucket') {
+      jobBucket = fieldEl.value;
+      deliveryOk = false;
+    } else if (fieldEl.dataset.field === 'prefix') {
+      jobPrefix = fieldEl.value;
+    }
     paintFoot();
   }, { signal: ac.signal });
 

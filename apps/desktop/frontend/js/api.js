@@ -25,8 +25,8 @@ const SLOTS = [
   'cancelRun', 'listInputs', 'libraryList', 'packageDetail', 'archiveList',
   'verifyPackage', 'logsList', 'logRead', 'tailStart', 'tailStop',
   'settingsGet', 'settingsPreview', 'settingsSave', 'setEnginePath',
-  'pickDirectory', 'pickFile', 'probeSources', 'stageJob', 'clearJob',
-  'outputClash', 's3Get', 's3Save', 's3Check', 's3ApplyCors', 'uploadPackages',
+  'pickDirectory', 'pickFile', 'pickFiles', 'probeSources', 'stageJob', 'clearJob',
+  'outputClash', 's3Get', 's3Save', 's3Delete', 's3Check', 's3ApplyCors', 'uploadPackages',
   'openPath', 'revealFile', 'openInPlayer', 'viewReady',
 ];
 

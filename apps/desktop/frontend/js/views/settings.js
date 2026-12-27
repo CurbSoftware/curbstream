@@ -132,6 +132,14 @@ export async function render(root) {
     return () => { ac.abort(); css.remove(); };
   }
 
+  let s3Accounts = [];
+  let s3Draft = null;
+  let s3Msg = '';
+  try {
+    const got = await api.s3Get();
+    s3Accounts = Array.isArray(got?.accounts) ? got.accounts : [];
+  } catch { /* the storage tab can still offer a new account */ }
+
   const specs = sget.specs;                          // {runsh:[FieldSpec], batch:[…]}
   const defs = sget.defaults;                        // built-in defaults (diff baseline for "custom")
   const vals = structuredClone(sget.values);         // working values — always strings
@@ -145,7 +153,7 @@ export async function render(root) {
   let pvSeq = 0;
   let lastBridgeErrs = [];
 
-  const specOrder = (eng) => specs[eng].map((f) => f.name);
+  const specOrder = (eng) => (specs[eng] || []).map((f) => f.name);
   const pending = (eng) => specOrder(eng).filter((n) => vals[eng][n] !== baseline[eng][n]);
   const pendingTotal = () => pending('runsh').length + pending('batch').length;
 
@@ -168,6 +176,7 @@ export async function render(root) {
       <div class="st-tabs" role="group" aria-label="Engine">
         <button type="button" class="st-tab" data-st-tab="runsh" aria-pressed="true">HLS ENGINE<span class="st-tab-n" hidden></span></button>
         <button type="button" class="st-tab" data-st-tab="batch" aria-pressed="false">BATCH ENGINE<span class="st-tab-n" hidden></span></button>
+        <button type="button" class="st-tab" data-st-tab="storage" aria-pressed="false">STORAGE<span class="st-tab-n" hidden></span></button>
       </div>
       <div class="st-engmeta">
         <span class="micro" id="st-envmeta" data-tip="Precedence: environment &gt; .env &gt; built-in defaults. Per-run overrides are set on EXIT 02 · ROUTES."></span>
@@ -315,7 +324,91 @@ export async function render(root) {
   // tab rendering
   // ===========================================================================
 
+  function blankAccount() {
+    return {
+      id: '', label: '', provider: 'aws', access_key_id: '', secret: '',
+      secret_set: false, bucket: '', region: 'us-east-1', endpoint: '',
+      account_id: '', prefix: '', public_base_url: '', path_style: true,
+    };
+  }
+
+  function s3Input(key, label, value, opts = {}) {
+    const type = opts.secret ? 'password' : 'text';
+    const placeholder = opts.placeholder ? ` placeholder="${esc(opts.placeholder)}"` : '';
+    return `<div class="st-field">
+      <div class="st-fhead"><label class="st-flabel" for="s3-${key}">${esc(label)}</label></div>
+      <div class="st-fctl">
+        <input class="st-in" id="s3-${key}" data-s3-field="${key}" type="${type}" value="${esc(value)}"${placeholder} autocomplete="off" spellcheck="false">
+      </div>
+    </div>`;
+  }
+
+  function providerLabel(provider) {
+    if (provider === 'r2') return 'Cloudflare R2';
+    if (provider === 'other') return 'Other S3-compatible';
+    return 'Amazon S3';
+  }
+
+  function storageHtml() {
+    const rows = s3Accounts.map((account) => `
+      <div class="st-setrow">
+        <span class="mono">${esc(account.label || 'Account')}</span>
+        <span class="micro">${esc(providerLabel(account.provider))}${account.bucket ? ` · ${esc(account.bucket)}` : ''}</span>
+        ${btn({ label: 'Edit', kind: 'ghost', attrs: `data-s3-edit="${esc(account.id)}"` })}
+        ${btn({ label: 'Remove', kind: 'ghost', attrs: `data-s3-delete="${esc(account.id)}"` })}
+      </div>`).join('');
+    const list = rows || '<p class="st-fhelp">No accounts yet. Add one for Amazon S3, Cloudflare R2, or any other S3-compatible service.</p>';
+    let form = '';
+    if (s3Draft) {
+      const provider = s3Draft.provider || 'aws';
+      const extra = provider === 'r2'
+        ? s3Input('account_id', 'Cloudflare account id', s3Draft.account_id)
+        : provider === 'other'
+          ? s3Input('endpoint', 'Endpoint', s3Draft.endpoint, { placeholder: 'https://s3.example.com' })
+            + s3Input('region', 'Region', s3Draft.region)
+            + `<label class="st-fhelp"><input type="checkbox" data-s3-path-style ${s3Draft.path_style ? 'checked' : ''}> Path-style addresses</label>`
+          : s3Input('region', 'Region', s3Draft.region);
+      const secretPh = s3Draft.secret_set && !s3Draft.secret ? 'Saved on this machine' : '';
+      form = `
+        <div class="st-field">
+          <div class="st-fhead"><label class="st-flabel" for="s3-provider">Service</label></div>
+          <select id="s3-provider" class="st-in" data-s3-provider>
+            ${['aws', 'r2', 'other'].map((item) =>
+              `<option value="${item}" ${provider === item ? 'selected' : ''}>${esc(providerLabel(item))}</option>`).join('')}
+          </select>
+        </div>
+        ${s3Input('label', 'Name', s3Draft.label, { placeholder: 'Production' })}
+        ${s3Input('access_key_id', 'Access key', s3Draft.access_key_id)}
+        ${s3Input('secret', 'Secret key', s3Draft.secret, { secret: true, placeholder: secretPh })}
+        ${extra}
+        ${s3Input('bucket', 'Default bucket', s3Draft.bucket)}
+        ${s3Input('prefix', 'Default path', s3Draft.prefix, { placeholder: 'videos' })}
+        ${s3Input('public_base_url', 'Public base URL', s3Draft.public_base_url, { placeholder: 'https://cdn.example.com/videos' })}
+        <div class="st-actions">
+          ${btn({ label: 'Save account', kind: 'primary', attrs: 'data-s3-save' })}
+          ${btn({ label: 'Cancel', kind: 'ghost', attrs: 'data-s3-cancel' })}
+        </div>`;
+    }
+    return card({
+      num: '01', title: 'S3 ACCOUNTS',
+      eyebrow: `${s3Accounts.length} SAVED`,
+      children: `
+        <p class="st-fhelp">Credentials stay on this machine. A conversion chooses an account, then a bucket and path for that run. Amazon S3, Cloudflare R2, and any other S3-compatible service use the same upload.</p>
+        ${list}
+        ${s3Draft ? form : btn({ label: 'Add account', kind: 'primary', attrs: 'data-s3-new' })}
+        ${s3Msg ? `<p class="st-fhelp">${esc(s3Msg)}</p>` : ''}`,
+    });
+  }
+
   function renderTab() {
+    const storage = active === 'storage';
+    previewEl.hidden = storage;
+    engineEl.hidden = storage;
+    if (storage) {
+      groupsEl.innerHTML = storageHtml();
+      renderTabCounts();
+      return;
+    }
     const eng = active;
     const groups = new Map();
     for (const f of specs[eng]) {
@@ -666,7 +759,74 @@ export async function render(root) {
       for (const b of root.querySelectorAll('.st-tab')) b.setAttribute('aria-pressed', String(b === tab));
       saveMsg = null;
       renderTab();
-      runPreview();
+      if (active !== 'storage') runPreview();
+      return;
+    }
+
+    if (t.closest('[data-s3-new]')) {
+      s3Draft = blankAccount();
+      s3Msg = '';
+      renderTab();
+      return;
+    }
+    const edit = t.closest('[data-s3-edit]');
+    if (edit) {
+      const account = s3Accounts.find((item) => item.id === edit.dataset.s3Edit);
+      if (account) {
+        s3Draft = {
+          id: account.id,
+          label: account.label || '',
+          provider: account.provider || 'aws',
+          access_key_id: account.access_key_id || '',
+          secret: '',
+          secret_set: !!account.secret_set,
+          bucket: account.bucket || '',
+          region: account.region || (account.provider === 'r2' ? 'auto' : 'us-east-1'),
+          endpoint: account.endpoint || '',
+          account_id: account.account_id || '',
+          prefix: account.prefix || '',
+          public_base_url: account.public_base_url || '',
+          path_style: account.path_style !== false,
+        };
+        s3Msg = '';
+        renderTab();
+      }
+      return;
+    }
+    const remove = t.closest('[data-s3-delete]');
+    if (remove) {
+      try {
+        const res = await api.s3Delete(remove.dataset.s3Delete);
+        s3Accounts = Array.isArray(res?.accounts) ? res.accounts : s3Accounts;
+        if (s3Draft?.id === remove.dataset.s3Delete) s3Draft = null;
+        s3Msg = 'Removed.';
+      } catch (err) {
+        s3Msg = String(err?.message || err);
+      }
+      renderTab();
+      return;
+    }
+    if (t.closest('[data-s3-cancel]')) {
+      s3Draft = null;
+      s3Msg = '';
+      renderTab();
+      return;
+    }
+    if (t.closest('[data-s3-save]')) {
+      if (!s3Draft) return;
+      try {
+        const res = await api.s3Save({ ...s3Draft, secret: s3Draft.secret || '' });
+        if (res && res.ok === false) {
+          s3Msg = res.error || 'Could not save that account.';
+        } else {
+          s3Accounts = Array.isArray(res?.accounts) ? res.accounts : s3Accounts;
+          s3Draft = null;
+          s3Msg = 'Saved.';
+        }
+      } catch (err) {
+        s3Msg = String(err?.message || err);
+      }
+      renderTab();
       return;
     }
 
@@ -818,8 +978,28 @@ export async function render(root) {
     }
   }, sig);
 
+  root.addEventListener('change', (e) => {
+    const t = e.target;
+    if (!s3Draft) return;
+    if (t.matches('[data-s3-provider]')) {
+      s3Draft.provider = t.value;
+      if (s3Draft.provider === 'r2') s3Draft.region = 'auto';
+      if (s3Draft.provider === 'aws' && (!s3Draft.region || s3Draft.region === 'auto')) {
+        s3Draft.region = 'us-east-1';
+      }
+      renderTab();
+      return;
+    }
+    if (t.matches('[data-s3-path-style]')) s3Draft.path_style = t.checked;
+  }, sig);
+
   root.addEventListener('input', (e) => {
     const t = e.target;
+
+    if (t.dataset?.s3Field && s3Draft) {
+      s3Draft[t.dataset.s3Field] = t.value;
+      return;
+    }
 
     if (t.classList?.contains('st-in') && t.dataset.eng) {
       setVal(t.dataset.eng, t.dataset.name, t.value);
