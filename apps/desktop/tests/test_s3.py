@@ -68,6 +68,16 @@ def test_targets_for_aws_r2_and_other():
     })
     assert other.host == "s3.example.com"
     assert other.bucket_uri() == "/streams"
+    assert other.object_uri("videos/a/master.m3u8") == "/streams/videos/a/master.m3u8"
+
+    virtual = s3.resolve_target({
+        "provider": "other", "bucket": "streams",
+        "endpoint": "https://s3.example.com", "region": "us-east-1",
+        "path_style": False,
+    })
+    assert virtual.host == "streams.s3.example.com"
+    assert virtual.path_style is False
+    assert virtual.object_uri("videos/a/master.m3u8") == "/videos/a/master.m3u8"
 
 
 def test_playback_url_includes_prefix_and_folder():
@@ -109,18 +119,92 @@ def test_put_bucket_cors_replaces_rules_with_get_and_head(monkeypatch):
 
 def test_secret_file_is_private_and_an_empty_secret_keeps_the_old_one(tmp_path):
     path = tmp_path / "s3.json"
-    public = s3.save_public_update(
+    public = s3.save_account(
         {"provider": "aws", "access_key_id": "AKIA", "secret": "super",
-         "bucket": "streams", "region": "us-east-1"},
+         "bucket": "streams", "region": "us-east-1", "label": "Main"},
         path,
     )
     assert public["secret_set"] is True
     assert "secret_access_key" not in public
     assert "super" not in str(public)
     assert path.stat().st_mode & 0o777 == 0o600
-    assert s3.load_raw(path)["secret_access_key"] == "super"
+    assert s3.load_store(path)["accounts"][0]["secret_access_key"] == "super"
 
-    again = s3.save_public_update({"bucket": "other", "secret": ""}, path)
+    again = s3.save_account(
+        {"id": public["id"], "bucket": "other", "secret": ""}, path)
     assert again["bucket"] == "other"
     assert again["secret_set"] is True
-    assert s3.load_raw(path)["secret_access_key"] == "super"
+    assert s3.load_store(path)["accounts"][0]["secret_access_key"] == "super"
+
+
+def test_legacy_profile_loads_as_one_account(tmp_path):
+    path = tmp_path / "s3.json"
+    path.write_text(
+        '{"provider": "r2", "access_key_id": "AKIA", '
+        '"secret_access_key": "super", "bucket": "streams", "account_id": "acct"}\n',
+        encoding="utf-8",
+    )
+    accounts = s3.public_accounts(path)
+    assert len(accounts) == 1
+    assert accounts[0]["id"] == "default"
+    assert accounts[0]["provider"] == "r2"
+    assert accounts[0]["secret_set"] is True
+    assert "super" not in str(accounts)
+
+
+def test_several_accounts_and_a_job_bucket_override(tmp_path):
+    path = tmp_path / "s3.json"
+    first = s3.save_account(
+        {"label": "A", "provider": "aws", "secret": "one", "bucket": "a"}, path)
+    second = s3.save_account(
+        {"label": "B", "provider": "other", "endpoint": "https://s3.example.com",
+         "secret": "two", "bucket": "b", "path_style": True},
+        path,
+    )
+    assert [item["label"] for item in s3.public_accounts(path)] == ["A", "B"]
+    left = s3.delete_account(first["id"], path)
+    assert [item["id"] for item in left] == [second["id"]]
+    job = s3.profile_for_job(
+        second["id"], bucket="other-bucket", prefix="vids", path=path)
+    assert job["bucket"] == "other-bucket"
+    assert job["prefix"] == "vids"
+    assert job["secret_access_key"] == "two"
+    assert job["endpoint"] == "https://s3.example.com"
+
+
+def test_upload_includes_the_original_only_when_asked(tmp_path, monkeypatch):
+    package = tmp_path / "Beach"
+    (package / "720p").mkdir(parents=True)
+    (package / "master.m3u8").write_text("#EXTM3U\n")
+    (package / "720p" / "index.m3u8").write_text("#EXTM3U\n")
+    source = tmp_path / "beach.mp4"
+    source.write_bytes(b"video")
+    seen = []
+
+    def capture(profile, key, payload, content, timeout=120.0):
+        seen.append(key)
+
+    monkeypatch.setattr(s3, "put_object", capture)
+    profile = {
+        "prefix": "videos", "public_base_url": "", "bucket": "streams",
+        "provider": "aws", "region": "us-east-1",
+        "access_key_id": "AKIA", "secret_access_key": _SECRET,
+    }
+    plain = s3.upload_package(profile, "Beach", package, source=source)
+    assert plain["ok"] is True
+    assert plain["total"] == 2
+    assert set(seen) == {
+        "videos/Beach/720p/index.m3u8",
+        "videos/Beach/master.m3u8",
+    }
+    seen.clear()
+    with_src = s3.upload_package(
+        profile, "Beach", package, source=source, include_source=True)
+    assert with_src["ok"] is True
+    assert with_src["total"] == 3
+    assert seen[-1] == "videos/Beach/original/beach.mp4"
+    assert set(seen) == {
+        "videos/Beach/720p/index.m3u8",
+        "videos/Beach/master.m3u8",
+        "videos/Beach/original/beach.mp4",
+    }

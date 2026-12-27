@@ -216,6 +216,62 @@ def test_stage_fails_on_a_read_only_work_directory(tmp_path):
         work.chmod(0o755)
 
 
+def test_probe_can_skip_subfolders(tmp_path, monkeypatch):
+    (tmp_path / "top.mp4").write_bytes(b"x")
+    nested = tmp_path / "sub"
+    nested.mkdir()
+    (nested / "deep.mp4").write_bytes(b"x")
+    monkeypatch.setattr(
+        ffprobe, "probe",
+        lambda *a, **k: ffprobe.MediaInfo(width=64, height=64, codec="h264"))
+    flat = convert.probe_path(tmp_path, recursive=False)
+    assert [item["rel"] for item in flat["items"]] == ["top.mp4"]
+    deep = convert.probe_path(tmp_path, recursive=True)
+    assert {item["rel"] for item in deep["items"]} == {"top.mp4", "sub/deep.mp4"}
+
+
+def test_assign_names_suffixes_duplicate_stems_and_keeps_folders():
+    flat = convert.assign_names([
+        {"abs": "/v/b/clip.mp4", "rel": "b/clip.mp4"},
+        {"abs": "/v/a/clip.mp4", "rel": "a/clip.mp4"},
+    ], keep_tree=False)
+    assert flat["/v/a/clip.mp4"] == "clip"
+    assert flat["/v/b/clip.mp4"] == "clip-2"
+
+    tree = convert.assign_names([
+        {"abs": "/v/trips/beach.mp4", "rel": "trips/beach.mp4"},
+    ], keep_tree=True, root="/v")
+    assert tree["/v/trips/beach.mp4"] == "trips/beach"
+
+    loose = convert.assign_names([
+        {"abs": "/videos/a/one.mp4", "rel": "one.mp4"},
+        {"abs": "/videos/b/two.mp4", "rel": "two.mp4"},
+    ], keep_tree=True)
+    assert loose["/videos/a/one.mp4"] == "a/one"
+    assert loose["/videos/b/two.mp4"] == "b/two"
+
+    rooted = convert.assign_names([
+        {"abs": "/home/clip.mp4", "rel": "clip.mp4"},
+        {"abs": "/var/other.mp4", "rel": "other.mp4"},
+    ], keep_tree=True)
+    assert rooted["/home/clip.mp4"] == "home/clip"
+    assert rooted["/var/other.mp4"] == "var/other"
+
+
+def test_stage_nested_relative_name(tmp_path):
+    src = tmp_path / "beach.mp4"
+    src.write_bytes(b"x")
+    work = tmp_path / "work"
+    result = convert.stage_job(work, [{"src": str(src), "name": "trips/beach"}])
+    assert result["ok"], result
+    link = Path(result["input_root"]) / "trips" / "beach.mp4"
+    assert link.is_symlink()
+    assert link.resolve() == src.resolve()
+    escaped = convert.stage_job(work, [{"src": str(src), "name": "trips/../escape"}])
+    assert escaped["ok"] is False
+    assert "not allowed" in escaped["error"]
+
+
 def test_clear_job_refuses_a_symlink_that_resolves_outside(tmp_path):
     work = tmp_path / "Videos" / "curbstream"
     jobs = work / "jobs"

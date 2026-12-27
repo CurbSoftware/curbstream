@@ -820,6 +820,28 @@ class Api(QObject):
             traceback.print_exc()
             return ""
 
+    @Slot(str, result=str)
+    def pickFiles(self, current: str) -> str:
+        try:
+            start = current or (str(self._engine.root) if self._engine
+                                else str(Path.home()))
+            parent = self.parent() if isinstance(self.parent(), QWidget) else None
+            if wsl.IS_WINDOWS:
+                start = wsl.to_host(start, wsl.distro())
+            picked, _filt = QFileDialog.getOpenFileNames(
+                parent, "Choose videos", start,
+                "Videos (*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.mpg *.mpeg "
+                "*.ts *.m2ts *.flv *.wmv);;All files (*)")
+            paths = []
+            for item in picked or []:
+                if not item:
+                    continue
+                paths.append(wsl.to_wsl(item) if wsl.IS_WINDOWS else item)
+            return _dumps(paths)
+        except Exception:
+            traceback.print_exc()
+            return "[]"
+
     def _as_host(self, path: str) -> Path:
         """A path the GUI can stat. On Windows, engine paths are WSL paths."""
         if wsl.IS_WINDOWS:
@@ -859,12 +881,31 @@ class Api(QObject):
                            fallback='{"root": "", "items": [], "error": "internal error"}')
 
     def _probe_sources(self, path: str) -> str:
-        if not path:
-            return _dumps({"root": "", "items": [], "error": "Choose a file or a folder."})
-        host = self._as_host(path)
-        report = convert.probe_path(
-            host, ffprobe_exe=self._tools().get("ffprobe") or "ffprobe",
-            ext_pattern=self._ext_pattern())
+        text = path or ""
+        recursive = True
+        raw_paths: list[str]
+        if text.lstrip().startswith("{"):
+            try:
+                data = json.loads(text)
+            except ValueError:
+                data = None
+            if not isinstance(data, dict):
+                return _dumps({"root": "", "items": [],
+                               "error": "Choose a file or a folder."})
+            raw_paths = [str(item) for item in (data.get("paths") or [])
+                         if str(item or "").strip()]
+            recursive = bool(data.get("recursive", True))
+        elif text:
+            raw_paths = [text]
+        else:
+            raw_paths = []
+        if not raw_paths:
+            return _dumps({"root": "", "items": [],
+                           "error": "Choose a file or a folder."})
+        host_paths = [self._as_host(item) for item in raw_paths]
+        report = convert.probe_paths(
+            host_paths, ffprobe_exe=self._tools().get("ffprobe") or "ffprobe",
+            ext_pattern=self._ext_pattern(), recursive=recursive)
         return _dumps(report)
 
     @Slot(str, result=str)
@@ -923,7 +964,7 @@ class Api(QObject):
 
     @Slot(result=str)
     def s3Get(self) -> str:
-        return self._guard(lambda: _dumps(s3.public_profile()),
+        return self._guard(lambda: _dumps({"accounts": s3.public_accounts()}),
                            fallback='{"error": "internal error"}')
 
     @Slot(str, result=str)
@@ -936,30 +977,46 @@ class Api(QObject):
         if not isinstance(incoming, dict):
             return _dumps({"ok": False, "error": "Settings must be an object."})
         # Never echo the secret back, even if the caller just sent one.
-        profile = s3.save_public_update(incoming)
-        return _dumps({"ok": True, "error": None, "profile": profile})
+        account = s3.save_account(incoming)
+        return _dumps({"ok": True, "error": None, "account": account,
+                       "accounts": s3.public_accounts()})
 
-    @Slot(result=str)
-    def s3Check(self) -> str:
-        return self._guard(self._s3_check,
+    @Slot(str, result=str)
+    def s3Delete(self, account_id: str) -> str:
+        return self._guard(self._s3_delete, account_id,
                            fallback='{"ok": false, "error": "internal error"}')
 
-    def _s3_check(self) -> str:
-        raw = s3.load_raw()
+    def _s3_delete(self, account_id: str) -> str:
+        accounts = s3.delete_account(account_id or "")
+        return _dumps({"ok": True, "error": None, "accounts": accounts})
+
+    @Slot(str, result=str)
+    def s3Check(self, spec_json: str) -> str:
+        return self._guard(self._s3_check, spec_json,
+                           fallback='{"ok": false, "error": "internal error"}')
+
+    def _s3_job(self, spec_json: str) -> dict:
+        data = json.loads(spec_json or "{}")
+        if not isinstance(data, dict):
+            raise s3.S3Error("Choose an account.")
+        return s3.profile_for_job(
+            data.get("account_id"), data.get("bucket"), data.get("prefix"))
+
+    def _s3_check(self, spec_json: str) -> str:
         try:
-            s3.head_bucket(raw)
+            s3.head_bucket(self._s3_job(spec_json))
         except s3.S3Error as exc:
             return _dumps({"ok": False, "error": str(exc)})
         return _dumps({"ok": True, "error": None})
 
-    @Slot(result=str)
-    def s3ApplyCors(self) -> str:
-        return self._guard(self._s3_apply_cors,
+    @Slot(str, result=str)
+    def s3ApplyCors(self, spec_json: str) -> str:
+        return self._guard(self._s3_apply_cors, spec_json,
                            fallback='{"ok": false, "error": "internal error"}')
 
-    def _s3_apply_cors(self) -> str:
+    def _s3_apply_cors(self, spec_json: str) -> str:
         try:
-            s3.put_bucket_cors(s3.load_raw())
+            s3.put_bucket_cors(self._s3_job(spec_json))
         except s3.S3Error as exc:
             return _dumps({"ok": False, "error": str(exc)})
         return _dumps({"ok": True, "error": None})
@@ -984,18 +1041,24 @@ class Api(QObject):
         try:
             data = json.loads(spec_json or "{}")
             packages = data.get("packages") or []
-            profile = s3.load_raw()
+            profile = s3.profile_for_job(
+                data.get("account_id"), data.get("bucket"), data.get("prefix"))
             if not profile.get("secret_access_key") or not profile.get("access_key_id"):
                 raise s3.S3Error("Enter an access key and a secret.")
+            include_source = bool(data.get("include_source"))
             for pkg in packages:
                 name = str(pkg.get("name") or "")
                 folder = self._as_host(str(pkg.get("path") or ""))
+                raw_source = str(pkg.get("source") or "")
+                source = self._as_host(raw_source) if include_source and raw_source else None
                 def progress(done, total, package=name):
                     self.reportReady.emit("upload", _dumps({
                         "name": package, "done": done, "total": total,
                         "ok": True, "error": None, "url": None, "final": False,
                     }))
-                result = s3.upload_package(profile, name, folder, on_progress=progress)
+                result = s3.upload_package(
+                    profile, name, folder, on_progress=progress,
+                    source=source, include_source=include_source)
                 result["final"] = False
                 if result.get("ok"):
                     uploaded += 1

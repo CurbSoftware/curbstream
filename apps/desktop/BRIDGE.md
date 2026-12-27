@@ -435,10 +435,23 @@ starting directory (`""` = engine root).
 Native file picker, same path translation as `pickDirectory`. Cancelled
 → `""`.
 
+### `QString pickFiles(QString current)` → `["/chosen/a.mp4", "/chosen/b.mp4"]` or `[]`
+
+Native multi-file picker with the video extension filter. Cancelled
+returns `[]`. Paths use the same translation as `pickDirectory`.
+
 ### `QString probeSources(QString path)`
 
 Probe one file or every allowed video under a directory. Does not read
-`INPUT_ROOT`. Each item is a `listInputs` row plus:
+`INPUT_ROOT`. A plain path still works. A JSON object selects several
+paths and whether a folder scan descends:
+
+```json
+{"paths": ["/videos", "/other/clip.mp4"], "recursive": false}
+```
+
+`recursive` defaults to true. False lists only the files directly inside
+a chosen folder. Each item is a `listInputs` row plus:
 
 ```json
 {"convertible": true, "reason": null}
@@ -456,7 +469,9 @@ in that case (`null` when convertible). A missing path returns
 ```
 
 Symlinks only the chosen files into `WORK_ROOT/jobs/<id>/in/<name><ext>`.
-The link name is the HLS folder name. Originals are not copied.
+`name` may be a relative path such as `trips/beach` when the folder
+structure is kept. The link name is the HLS folder name. Originals are
+not copied.
 
 ```json
 {"ok": true, "error": null, "input_root": "/abs/work/jobs/<id>/in"}
@@ -464,8 +479,9 @@ The link name is the HLS folder name. Originals are not copied.
 
 `input_root` is an engine path (WSL on Windows). Pass it as `INPUT_ROOT`
 on `launchRun`, with `ARCHIVE_SOURCE` `false`. The staged directory is
-removed when that run finishes. Duplicate names, empty names, and slashes
-return `ok: false` and create nothing.
+removed when that run finishes. Duplicate names, empty names, a leading
+slash, and `..` return `ok: false` and create nothing. A relative path
+with ordinary folder segments is staged as nested links.
 
 ### `QString clearJob(QString input_root)` → `{"ok": true, "error": null}`
 
@@ -478,35 +494,52 @@ Deletes that job directory. Refuses any path that is not
 folder already exists in `dir`. Replacing that folder is what a later
 publish does.
 
-### `QString s3Get()` / `QString s3Save(QString values_json)` / `QString s3Check()`
+### `QString s3Get()` / `QString s3Save(QString values_json)` / `QString s3Delete(QString id)` / `QString s3Check(QString spec_json)`
 
-Delivery credentials for an optional upload after a successful publish.
-Stored in `s3.json` (mode `0600`) next to `app.json`, never in the engine
-`.env`, and the secret is never returned.
+Saved upload accounts. Several accounts live in `s3.json` (mode `0600`)
+next to `app.json`, never in the engine `.env`, and the secret is never
+returned. A file from the old single profile loads as one account.
 
-`s3Get` / the `profile` on a successful save:
+`s3Get`:
 
 ```json
-{"provider": "aws", "access_key_id": "AKIA...", "secret_set": true,
- "bucket": "streams", "region": "us-east-1", "endpoint": "",
- "account_id": "", "prefix": "videos", "public_base_url": "https://cdn.example.com",
- "path_style": false}
+{"accounts": [{"id": "abc", "label": "R2 main", "provider": "r2",
+ "access_key_id": "AKIA...", "secret_set": true, "bucket": "streams",
+ "region": "auto", "endpoint": "", "account_id": "acct", "prefix": "videos",
+ "public_base_url": "https://cdn.example.com", "path_style": true}]}
 ```
 
-`provider` is `aws`, `r2`, or `other`. `s3Save` accepts those fields plus
-`secret` (write-only). An empty `secret` keeps the saved one.
+`provider` is `aws`, `r2`, or `other`. `other` is any S3-compatible
+endpoint. `s3Save` accepts those fields plus `id`, `label`, and `secret`
+(write-only). An empty `secret` keeps the saved one. A missing `id`
+creates an account. The reply is `{ok, error, account, accounts}`.
 
-`s3Check` is `HeadBucket`: `{"ok": true, "error": null}`.
+`s3Delete` removes one account and returns `{ok, error, accounts}`.
 
-`QString s3ApplyCors()` writes the playback CORS rule (GET and HEAD, any
-origin, range headers exposed) with `PutBucketCors`. It replaces the
-bucket's existing CORS rules. `{"ok": true, "error": null}`.
+`s3Check` and `s3ApplyCors` take:
+
+```json
+{"account_id": "abc", "bucket": "streams", "prefix": "videos"}
+```
+
+The bucket and prefix are for this conversion. They do not rewrite the
+saved account. `s3Check` is `HeadBucket`: `{"ok": true, "error": null}`.
+
+`s3ApplyCors` writes the playback CORS rule (GET and HEAD, any origin,
+range headers exposed) with `PutBucketCors`. It replaces the bucket's
+existing CORS rules. `{"ok": true, "error": null}`.
 
 ### `void uploadPackages(QString spec_json)` — async
 
 ```json
-{"packages": [{"name": "Beach", "path": "/abs/hls/Beach"}]}
+{"account_id": "abc", "bucket": "streams", "prefix": "videos",
+ "include_source": false,
+ "packages": [{"name": "Beach", "path": "/abs/hls/Beach", "source": "/abs/video.mp4"}]}
 ```
+
+`include_source` uploads the original file after the HLS objects, at
+`<prefix>/<name>/original/<filename>`. The local package and the original
+file stay where they are.
 
 Refused with `reportReady("upload", {"ok": false, "error": "busy", "final": true, ...})`
 when an engine run or another upload is in flight. Otherwise each package

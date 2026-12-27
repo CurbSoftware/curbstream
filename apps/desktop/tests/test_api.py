@@ -304,6 +304,14 @@ def test_probe_stage_and_clear_leave_the_original(api, tmp_path, monkeypatch):
     assert report["items"][0]["convertible"] is True
     assert report["items"][0]["reason"] is None
 
+    nested = src.parent / "sub"
+    nested.mkdir()
+    (nested / "deep.mp4").write_bytes(b"x")
+    shallow = json.loads(api.probeSources(json.dumps({
+        "paths": [str(src.parent)], "recursive": False,
+    })))
+    assert [item["rel"] for item in shallow["items"]] == ["vacation.mp4"]
+
     staged = json.loads(api.stageJob(json.dumps({
         "items": [{"src": report["items"][0]["abs"], "name": "Beach Day"}]})))
     assert staged["ok"], staged
@@ -325,16 +333,17 @@ def test_probe_stage_and_clear_leave_the_original(api, tmp_path, monkeypatch):
 
 def test_s3_slot_never_returns_the_secret(api, monkeypatch):
     saved = json.loads(api.s3Save(json.dumps({
-        "provider": "r2", "access_key_id": "AKIAEXAMPLE",
+        "label": "R2", "provider": "r2", "access_key_id": "AKIAEXAMPLE",
         "secret": "super-secret-value", "bucket": "streams",
         "account_id": "abc123",
     })))
     assert saved["ok"] is True
     assert "super-secret-value" not in json.dumps(saved)
+    account_id = saved["account"]["id"]
     got = json.loads(api.s3Get())
-    assert got["secret_set"] is True
-    assert got["provider"] == "r2"
-    assert "secret_access_key" not in got
+    assert got["accounts"][0]["secret_set"] is True
+    assert got["accounts"][0]["provider"] == "r2"
+    assert "secret_access_key" not in json.dumps(got)
     assert "super-secret-value" not in json.dumps(got)
 
     seen = {}
@@ -344,6 +353,8 @@ def test_s3_slot_never_returns_the_secret(api, monkeypatch):
         seen["secret"] = profile.get("secret_access_key")
 
     monkeypatch.setattr("controlroom.s3.put_bucket_cors", fake_cors)
-    applied = json.loads(api.s3ApplyCors())
+    applied = json.loads(api.s3ApplyCors(json.dumps({
+        "account_id": account_id, "bucket": "streams",
+    })))
     assert applied == {"ok": True, "error": None}
     assert seen == {"bucket": "streams", "secret": "super-secret-value"}
