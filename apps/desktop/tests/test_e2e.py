@@ -331,3 +331,142 @@ def test_symlink_package_uses_the_link_name(tmp_path):
     archived = tmp_path / "done" / "Beach Day.mp4"
     assert archived.is_symlink()
     assert archived.resolve() == clip.resolve()
+
+
+def test_subtitle_sidecar_generates_hls_playlist_and_verifies(tmp_path):
+    """<stem>.<lang>.vtt produces an RFC 8216 subtitles/<lang>.m3u8 playlist."""
+    import json
+
+    inp = tmp_path / "in"
+    inp.mkdir()
+    clip = inp / 'Show & "Pilot".mp4'
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-nostdin", "-y",
+         "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=4",
+         "-f", "lavfi", "-i", "sine=duration=4",
+         "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest",
+         str(clip)],
+        check=True, capture_output=True,
+    )
+    (inp / 'Show & "Pilot".en.vtt').write_text(
+        "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHello world\n",
+        encoding="utf-8",
+    )
+    rc, lines = run_engine({
+        **root_overrides(tmp_path),
+        "MIN_RESOLUTION_HEIGHT": "360",
+        "MAX_RESOLUTION_HEIGHT": "360",
+    })
+    assert rc == 0, "\n".join(lines[-40:])
+    pkg = tmp_path / "hls" / 'Show & "Pilot"'
+    meta = json.loads((pkg / "package.json").read_text(encoding="utf-8"))
+    assert meta["source"] == 'Show & "Pilot".mp4'
+    assert meta["subtitles"] == 1
+    master = (pkg / "master.m3u8").read_text(encoding="utf-8")
+    assert 'URI="subtitles/en.m3u8"' in master
+    assert (pkg / "subtitles" / "en.m3u8").is_file()
+    assert (pkg / "subtitles" / "en.vtt").is_file()
+    assert "X-TIMESTAMP-MAP=" in (pkg / "subtitles" / "en.vtt").read_text(encoding="utf-8")
+    result = verify_package(pkg / "master.m3u8")
+    assert result.ok, (result.exit_code, result.stderr_tail)
+
+
+def test_skip_existing_reencodes_when_quality_changes(source_clip, tmp_path):
+    stage_input(tmp_path, source_clip)
+    base = {
+        **root_overrides(tmp_path),
+        "ARCHIVE_SOURCE": "false",
+        "MIN_RESOLUTION_HEIGHT": "360",
+        "MAX_RESOLUTION_HEIGHT": "360",
+        "SKIP_EXISTING": "true",
+    }
+    rc1, lines1 = run_engine({**base, "QUALITY": "28"})
+    assert rc1 == 0, "\n".join(lines1[-40:])
+    rc2, lines2 = run_engine({**base, "QUALITY": "28"})
+    assert rc2 == 0
+    assert any("[SKIP] 360p exists" in ln for ln in lines2)
+    rc3, lines3 = run_engine({**base, "QUALITY": "24"})
+    assert rc3 == 0
+    assert any("[START] Encoding 360p" in ln for ln in lines3)
+
+
+def test_vfr_1000fps_webm_normalizes_gop(tmp_path):
+    import json
+
+    inp = tmp_path / "in"
+    inp.mkdir()
+    webm = inp / "screen.webm"
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-nostdin", "-y",
+         "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=2",
+         "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
+         str(webm)],
+        check=True, capture_output=True,
+    )
+    rc, lines = run_engine({
+        **root_overrides(tmp_path),
+        "MIN_RESOLUTION_HEIGHT": "360",
+        "MAX_RESOLUTION_HEIGHT": "360",
+    })
+    assert rc == 0, "\n".join(lines[-40:])
+    pkg = tmp_path / "hls" / "screen"
+    meta = json.loads((pkg / "package.json").read_text(encoding="utf-8"))
+    assert 1 <= meta["gop_size"] <= 360, meta
+    result = verify_package(pkg / "master.m3u8")
+    assert result.ok, (result.exit_code, result.stderr_tail)
+
+
+def test_encode_batch_check_and_mp4_run(tmp_path):
+    import os
+
+    script = REPO_ROOT / "scripts" / "encode-batch.sh"
+    check_env = {
+        **os.environ,
+        "INPUT_DIR": str(tmp_path / "missing-in"),
+        "OUTPUT_DIR": str(tmp_path / "out"),
+        "ENCODING_WORK_DIR": str(tmp_path / "work"),
+        "ORIGINALS_REVIEW_DIR": str(tmp_path / "review"),
+        "ERROR_DIR": str(tmp_path / "err"),
+        "LOG_DIR": str(tmp_path / "logs"),
+        "HWACCEL": "none",
+        "VIDEO_CODEC": "h264",
+        "AUDIO_CODEC": "aac",
+    }
+    chk = subprocess.run(["bash", str(script), "--check"], env=check_env,
+                         capture_output=True, text=True)
+    assert chk.returncode == 0, chk.stderr + chk.stdout
+    assert not (tmp_path / "out").exists(), "--check should not create dirs"
+
+    inp = tmp_path / "in"
+    inp.mkdir()
+    src = inp / "tone96k.mp4"
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-nostdin", "-y",
+         "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=2",
+         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=96000:duration=2",
+         "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", str(src)],
+        check=True, capture_output=True,
+    )
+    run_env = {
+        **check_env,
+        "INPUT_DIR": str(inp),
+        "OUTPUT_EXTENSION": "mp4",
+        "PARALLEL_JOBS": "1",
+        "X264_PRESET": "ultrafast",
+        "DELETE_ORIGINALS": "false",
+    }
+    proc = subprocess.run(["bash", str(script)], env=run_env,
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    out_mp4 = tmp_path / "out" / "tone96k.mp4"
+    assert out_mp4.is_file()
+    sr = subprocess.check_output(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0",
+         "-show_entries", "stream=sample_rate",
+         "-of", "default=noprint_wrappers=1:nokey=1", str(out_mp4)],
+        text=True,
+    ).strip().rstrip(",")
+    assert sr == "48000"
+    dec = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out_mp4), "-f", "null", "-"],
+                         capture_output=True, text=True)
+    assert dec.returncode == 0 and dec.stderr == "", dec.stderr

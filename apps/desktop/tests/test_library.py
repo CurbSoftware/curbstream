@@ -83,11 +83,22 @@ def test_scan_library_nested_and_broken(tmp_path):
     plain_dir.mkdir()  # no package.json -> invisible
 
     packages = library.scan_library(root)
-    assert [p.name for p in packages] == ["corrupt", "half", "clip"]
+    assert [p.name for p in packages] == ["corrupt", "half", "sub/clip"]
     by_name = {p.name: p for p in packages}
-    assert by_name["clip"].error is None and len(by_name["clip"].tiers) == 4
+    assert by_name["sub/clip"].error is None and len(by_name["sub/clip"].tiers) == 4
     assert by_name["half"].tiers == [] and "master.m3u8 missing" in by_name["half"].error
     assert by_name["corrupt"].meta == {} and "unreadable" in by_name["corrupt"].error
+
+
+def test_scan_library_distinguishes_nested_same_basename(tmp_path):
+    root = tmp_path / "hls"
+    for sub in ("sub1", "sub2"):
+        pkg_dir = root / sub / "clip"
+        pkg_dir.mkdir(parents=True)
+        shutil.copy(LIBDIR / "package_fixture.json", pkg_dir / "package.json")
+        shutil.copy(LIBDIR / "master_fixture.txt", pkg_dir / "master.m3u8")
+    packages = library.scan_library(root)
+    assert [p.name for p in packages] == ["sub1/clip", "sub2/clip"]
 
 
 def test_scan_library_missing_root():
@@ -164,6 +175,32 @@ def test_verify_package_bad_master(tmp_path):
     result = library.verify_package(tmp_path / "nope.m3u8")
     assert result.ok is False
     assert result.exit_code != 0
+
+
+def test_verify_package_missing_segment(tmp_path):
+    master = _make_hls_package(tmp_path)
+    seg = next((tmp_path / "360p").glob("*.m4s"))
+    seg.unlink()
+    result = library.verify_package(master)
+    assert result.ok is False
+    assert "Missing" in result.stderr_tail
+
+
+def test_verify_package_checks_all_variants(tmp_path):
+    master = _make_hls_package(tmp_path)
+    v2 = tmp_path / "480p"
+    shutil.copytree(tmp_path / "360p", v2)
+    (v2 / "seg_000000.m4s").write_bytes(b"corrupt")
+    master.write_text(
+        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n"
+        '#EXT-X-STREAM-INF:BANDWIDTH=1200000,AVERAGE-BANDWIDTH=800000,RESOLUTION=320x240,CODECS="avc1.4d401e,mp4a.40.2"\n'
+        "360p/index.m3u8\n"
+        '#EXT-X-STREAM-INF:BANDWIDTH=2000000,AVERAGE-BANDWIDTH=1400000,RESOLUTION=320x240,CODECS="avc1.4d401e,mp4a.40.2"\n'
+        "480p/index.m3u8\n"
+    )
+    result = library.verify_package(master)
+    assert result.ok is False
+    assert "480p/index.m3u8" in result.stderr_tail
 
 
 # --- disk_usage ----------------------------------------------------------------------

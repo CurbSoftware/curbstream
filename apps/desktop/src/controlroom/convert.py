@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import stat
 import uuid
 from pathlib import Path
 
@@ -310,7 +311,7 @@ def existing_packages(output_dir: Path, names: list[str]) -> list[str]:
         return []
     found = []
     for name in names:
-        if name and (output_dir / name).exists():
+        if not package_name_error(name) and (output_dir / name).exists():
             found.append(name)
     return found
 
@@ -357,6 +358,9 @@ def stage_job(work_root: Path, items: list[dict], link=None) -> dict:
         if name in seen:
             errors.append(f"'{name}' is used by more than one video.")
             continue
+        if any(name.startswith(other + "/") or other.startswith(name + "/") for other in seen):
+            errors.append(f"'{name}' overlaps another video folder.")
+            continue
         seen[name] = str(src)
         if not src.is_file():
             errors.append(f"Missing source: {src}")
@@ -369,31 +373,59 @@ def stage_job(work_root: Path, items: list[dict], link=None) -> dict:
 
     work_root = Path(work_root).expanduser()
     job = uuid.uuid4().hex[:12]
-    staging = work_root / "jobs" / job / "in"
+    jobs = work_root / "jobs"
+    staging = jobs / job / "in"
+    created = False
     try:
         # The default work tree (~/Videos/curbstream) may not exist yet.
         work_root.mkdir(parents=True, exist_ok=True)
-        staging.mkdir(parents=True, exist_ok=False)
+        jobs.mkdir(exist_ok=True)
+        if jobs.resolve() != work_root.resolve() / "jobs":
+            raise OSError("The jobs folder must not be redirected.")
+        staging.parent.mkdir()
+        created = True
+        (staging.parent / ".curbstream-stage").write_text(job, encoding="utf-8")
+        staging.mkdir()
         for src, name, ext in planned:
             dest = _staged_dest(staging, name, ext)
             dest.parent.mkdir(parents=True, exist_ok=True)
             link(dest, src)
     except OSError as exc:
-        shutil.rmtree(staging.parent, ignore_errors=True)
+        if created:
+            shutil.rmtree(staging.parent, ignore_errors=True)
         return {"ok": False, "error": f"Could not stage the videos: {exc}",
                 "input_root": None}
     return {"ok": True, "error": None, "input_root": str(staging)}
 
 
 def clear_job(work_root: Path, input_root: str) -> dict:
-    """Delete one staged job directory. Refuses any path outside work/jobs."""
+    """Remove only a job created here whose intake still contains links."""
+    refused = {"ok": False, "error": "Refusing to delete an unrecognized or modified job."}
     try:
-        jobs = (work_root / "jobs").resolve()
-        path = Path(input_root).expanduser().resolve()
-    except OSError as exc:
+        jobs = Path(work_root).expanduser().resolve() / "jobs"
+        path = Path(input_root).expanduser().absolute()
+        job = path.parent
+        marker = job / ".curbstream-stage"
+        if (path.name != "in" or job.parent != jobs or path.resolve() != path
+                or not re.fullmatch(r"[0-9a-f]{12}", job.name)
+                or not path.is_dir() or set(job.iterdir()) != {path, marker}
+                or marker.is_symlink() or not marker.is_file()
+                or marker.stat().st_size != 12 or marker.read_text(encoding="utf-8") != job.name):
+            return refused
+
+        def links_only(folder: Path) -> bool:
+            for entry in folder.iterdir():
+                info = entry.lstat()
+                tag = getattr(info, "st_reparse_tag", 0)
+                if stat.S_ISLNK(info.st_mode) or tag == 0xA000001D:
+                    continue
+                if tag or not stat.S_ISDIR(info.st_mode) or not links_only(entry):
+                    return False
+            return True
+
+        if not links_only(path):
+            return refused
+        shutil.rmtree(job)
+    except (OSError, RuntimeError, UnicodeError) as exc:
         return {"ok": False, "error": str(exc)}
-    if path.name != "in" or path.parent.parent != jobs:
-        return {"ok": False, "error": "Refusing to delete outside a job."}
-    if path.parent.is_dir():
-        shutil.rmtree(path.parent)
     return {"ok": True, "error": None}

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.curbsoftware.CurbStream</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>CurbStream</name>
+  <summary>Turn any video into adaptive-bitrate HLS</summary>
+  <description>
+    <p>
+      CurbStream packages local videos into static, adaptive-bitrate HLS
+      streams ready for any web server or S3-compatible bucket. It probes
+      your hardware encoders, prevents upscaling, aligns segment boundaries
+      across every resolution tier, derives accurate CODECS metadata from the
+      encoded files, and includes a batch re-encoder for shrinking video
+      libraries into MKV or MP4.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.curbsoftware.CurbStream.desktop</launchable>
+  <developer id="com.curbsoftware">
+    <name>CurbSoftware Tech Innovations</name>
+  </developer>
+  <url type="homepage">https://github.com/CurbSoftware/curbstream</url>
+  <url type="bugtracker">https://github.com/CurbSoftware/curbstream/issues</url>
+  <content_rating type="oars-1.1" />
+  <categories>
+    <category>AudioVideo</category>
+    <category>Video</category>
+  </categories>
+  <releases>
+    <release version="0.1.0" date="2026-12-28">
+      <description>
+        <p>First packaged AppImage and Flatpak release of CurbStream Control Room.</p>
+      </description>
+    </release>
+  </releases>
+</component>

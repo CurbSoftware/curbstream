@@ -31,8 +31,9 @@ def apply_env_safety() -> None:
     """Sandbox teardown must happen before QApplication exists."""
     frozen = getattr(sys, "frozen", False)
     appimage = bool(os.environ.get("APPIMAGE"))
+    flatpak = bool(os.environ.get("FLATPAK_ID")) or Path("/.flatpak-info").exists()
     forced = os.environ.get("CONTROLROOM_DISABLE_SANDBOX") == "1"
-    if frozen or appimage or forced:
+    if frozen or appimage or flatpak or forced:
         os.environ["QTWEBENGINE_DISABLE_SANDBOX"] = "1"
 
 

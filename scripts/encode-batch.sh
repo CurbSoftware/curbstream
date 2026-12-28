@@ -124,7 +124,16 @@ DELETE_ORIGINALS="${DELETE_ORIGINALS:-false}"
 # Setup
 # ----------------------------
 
-INPUT_DIR="$(realpath "$INPUT_DIR")"
+if (( $# > 1 )) || [[ $# == 1 && "$1" != "--check" ]]; then
+  echo "Usage: encode-batch.sh [--check]" >&2
+  exit 2
+fi
+
+[[ "$PARALLEL_JOBS" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "ERROR: PARALLEL_JOBS must be a positive integer (got '$PARALLEL_JOBS')" >&2; exit 2; }
+[[ "$MAX_HEIGHT" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "ERROR: MAX_HEIGHT must be a positive integer (got '$MAX_HEIGHT')" >&2; exit 2; }
+[[ "$OUTPUT_EXTENSION" == "mkv" || "$OUTPUT_EXTENSION" == "mp4" ]] || { echo "ERROR: OUTPUT_EXTENSION must be mkv or mp4 (got '$OUTPUT_EXTENSION')" >&2; exit 2; }
+
+INPUT_DIR="$(realpath -m "$INPUT_DIR")"
 OUTPUT_DIR="$(realpath -m "$OUTPUT_DIR")"
 
 ENCODING_WORK_DIR="$(realpath -m "$ENCODING_WORK_DIR")"
@@ -136,23 +145,40 @@ ORIGINALS_REVIEW_DIR="$(realpath -m "$ORIGINALS_REVIEW_DIR")"
 ERROR_DIR="$(realpath -m "$ERROR_DIR")"
 LOG_DIR="$(realpath -m "$LOG_DIR")"
 
-mkdir -p \
-  "$OUTPUT_DIR" \
-  "$ENCODING_WORK_DIR" \
-  "$ENCODING_SOURCE_DIR" \
-  "$ENCODING_PARTIAL_DIR" \
-  "$RESERVATION_DIR" \
-  "$ORIGINALS_REVIEW_DIR" \
-  "$ERROR_DIR" \
-  "$LOG_DIR"
+# Guard against overlapping canonical directories before touching disk.
+declare -a active_roots=("$INPUT_DIR" "$OUTPUT_DIR" "$ENCODING_SOURCE_DIR" "$ENCODING_PARTIAL_DIR"
+  "$RESERVATION_DIR" "$ORIGINALS_REVIEW_DIR" "$ERROR_DIR" "$LOG_DIR")
+for first in "${!active_roots[@]}"; do
+  for second in "${!active_roots[@]}"; do
+    [[ "$first" == "$second" ]] && continue
+    if [[ "${active_roots[first]}" == / || "${active_roots[first]}/" == "${active_roots[second]}/"* ]]; then
+      echo "ERROR: overlapping paths: ${active_roots[first]} and ${active_roots[second]}" >&2
+      exit 2
+    fi
+  done
+done
 
-TIMESTAMP="$(date +"%Y%m%d_%H%M%S")"
-MASTER_LOG="$LOG_DIR/encode-batch-$TIMESTAMP.log"
+MASTER_LOG="/dev/null"
+if [[ "${1:-}" != "--check" ]]; then
+  [[ -d "$INPUT_DIR" ]] || { echo "ERROR: input directory missing: $INPUT_DIR" >&2; exit 1; }
+  mkdir -p \
+    "$OUTPUT_DIR" \
+    "$ENCODING_WORK_DIR" \
+    "$ENCODING_SOURCE_DIR" \
+    "$ENCODING_PARTIAL_DIR" \
+    "$RESERVATION_DIR" \
+    "$ORIGINALS_REVIEW_DIR" \
+    "$ERROR_DIR" \
+    "$LOG_DIR"
 
-OUTPUT_LOCK_FILE="$LOG_DIR/output-reservation.lock"
-MOVE_LOCK_FILE="$LOG_DIR/move-reservation.lock"
+  TIMESTAMP="$(date +"%Y%m%d_%H%M%S")"
+  MASTER_LOG="$(mktemp "$LOG_DIR/encode-batch-${TIMESTAMP}_XXXXXX.log")"
 
-touch "$MASTER_LOG" "$OUTPUT_LOCK_FILE" "$MOVE_LOCK_FILE"
+  OUTPUT_LOCK_FILE="$LOG_DIR/output-reservation.lock"
+  MOVE_LOCK_FILE="$LOG_DIR/move-reservation.lock"
+
+  touch "$OUTPUT_LOCK_FILE" "$MOVE_LOCK_FILE"
+fi
 
 if (( PARALLEL_JOBS > MAX_PARALLEL_JOBS )); then
   echo "PARALLEL_JOBS=$PARALLEL_JOBS is above max recommended value $MAX_PARALLEL_JOBS. Limiting to $MAX_PARALLEL_JOBS." | tee -a "$MASTER_LOG"
@@ -286,7 +312,7 @@ trap cleanup SIGINT SIGTERM
 
 get_relative_path() {
   local file="$1"
-  printf '%s\n' "${file#$INPUT_DIR/}"
+  printf '%s\n' "${file#"$INPUT_DIR"/}"
 }
 
 without_extension() {
@@ -359,19 +385,19 @@ reserve_output_path() {
       marker="$(reservation_marker_for_output "$candidate")"
 
       if [[ "$SKIP_EXISTING" == "true" && -f "$candidate" ]]; then
-        ((counter++))
+        counter=$((counter + 1))
         continue
       fi
 
-      if [[ ! -e "$candidate" && ! -e "$marker" ]]; then
+      if [[ ! -e "$candidate" && ! -L "$candidate" && ! -e "$marker" && ! -L "$marker" ]]; then
         printf '%s\n' "$candidate" > "$marker"
         printf '%s\n' "$candidate"
         exit 0
       fi
 
-      ((counter++))
+      counter=$((counter + 1))
     done
-  ) 200>"$OUTPUT_LOCK_FILE"
+  ) 200>>"$OUTPUT_LOCK_FILE"
 }
 
 release_output_reservation() {
@@ -411,14 +437,19 @@ reserve_move_path() {
     while true; do
       candidate="$(printf '%s/%s__dup%03d%s' "$dir" "$stem" "$counter" "$ext")"
 
-      if [[ ! -e "$candidate" ]]; then
+      if [[ ! -e "$candidate" && ! -L "$candidate" ]]; then
         printf '%s\n' "$candidate"
         exit 0
       fi
 
-      ((counter++))
+      counter=$((counter + 1))
     done
-  ) 201>"$MOVE_LOCK_FILE"
+  ) 201>>"$MOVE_LOCK_FILE"
+}
+
+move_without_overwrite() {
+  # GNU mv -n returns 0 when skipping an existing target; verify source moved.
+  mv -nT -- "$1" "$2" && [[ ! -e "$1" && ! -L "$1" ]]
 }
 
 move_to_encoding_source_dir() {
@@ -427,11 +458,11 @@ move_to_encoding_source_dir() {
   local desired_source_path source_path
 
   desired_source_path="$ENCODING_SOURCE_DIR/$rel"
-  source_path="$(reserve_move_path "$desired_source_path")"
+  source_path="$(reserve_move_path "$desired_source_path")" || return 1
 
   mkdir -p "$(dirname "$source_path")"
 
-  if mv -- "$input_file" "$source_path"; then
+  if move_without_overwrite "$input_file" "$source_path"; then
     printf '%s\n' "$source_path"
     return 0
   fi
@@ -450,10 +481,10 @@ move_staged_original_success() {
 
   local desired_review_path review_path
   desired_review_path="$ORIGINALS_REVIEW_DIR/$rel"
-  review_path="$(reserve_move_path "$desired_review_path")"
+  review_path="$(reserve_move_path "$desired_review_path")" || return 1
 
   mkdir -p "$(dirname "$review_path")"
-  mv -- "$staged_file" "$review_path"
+  move_without_overwrite "$staged_file" "$review_path"
 }
 
 move_staged_original_error() {
@@ -462,10 +493,10 @@ move_staged_original_error() {
 
   local desired_error_path error_path
   desired_error_path="$ERROR_DIR/$rel"
-  error_path="$(reserve_move_path "$desired_error_path")"
+  error_path="$(reserve_move_path "$desired_error_path")" || return 1
 
   mkdir -p "$(dirname "$error_path")"
-  mv -- "$staged_file" "$error_path"
+  move_without_overwrite "$staged_file" "$error_path"
 }
 
 validate_output() {
@@ -473,11 +504,17 @@ validate_output() {
 
   [[ -s "$output_file" ]] || return 1
 
-  ffprobe -v error \
-    -select_streams v:0 \
-    -show_entries stream=codec_name,width,height \
-    -of default=noprint_wrappers=1 \
-    "$output_file" >/dev/null 2>&1
+  local width height frames dur
+  width="$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of default=noprint_wrappers=1:nokey=1 "$output_file" 2>/dev/null | head -n1 | tr -d '\r' | sed 's/,$//' || true)"
+  height="$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of default=noprint_wrappers=1:nokey=1 "$output_file" 2>/dev/null | head -n1 | tr -d '\r' | sed 's/,$//' || true)"
+  [[ "$width" =~ ^[1-9][0-9]*$ && "$height" =~ ^[1-9][0-9]*$ ]] || return 1
+
+  frames="$(ffprobe -v error -select_streams v:0 -show_entries stream=nb_frames -of default=noprint_wrappers=1:nokey=1 "$output_file" 2>/dev/null | head -n1 | tr -d '\r' | sed 's/,$//' || true)"
+  if [[ "$frames" =~ ^[1-9][0-9]*$ ]]; then
+    return 0
+  fi
+  dur="$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$output_file" 2>/dev/null | head -n1 | tr -d '\r' | sed 's/,$//' || true)"
+  awk -v d="${dur:-0}" 'BEGIN { exit (d + 0 > 0) ? 0 : 1 }'
 }
 
 # Quality flags differ per encoder family; CQ is the single user-facing knob.
@@ -500,7 +537,7 @@ encode_with_ffmpeg() {
   local temp_output="$2"
   local job_log="$3"
 
-  local -a pre=() vf=() pixfmt=() audio=() tag=()
+  local -a pre=() vf=() pixfmt=() audio=() tag=() fps_args=(-fps_mode "$FPS_MODE") movflags=()
 
   case "$VIDEO_ENCODER" in
     *_vaapi)
@@ -516,15 +553,25 @@ encode_with_ffmpeg() {
   if [[ "$AUDIO_ENCODER" == "copy" ]]; then
     audio=(-c:a copy)
   else
-    audio=(-c:a "$AUDIO_ENCODER" -b:a "$AUDIO_BITRATE" -ac 2)
+    audio=(-c:a "$AUDIO_ENCODER" -b:a "$AUDIO_BITRATE" -ac 2 -ar 48000)
   fi
 
-  # mp4 needs the hvc1/av01 tags for Apple players to accept the track.
+  # mp4 needs the hvc1/av01 tags for Apple players and faststart for seeking.
   if [[ "$OUTPUT_EXTENSION" == "mp4" ]]; then
+    movflags=(-movflags +faststart)
     case "$VIDEO_CODEC" in
       hevc) tag=(-tag:v hvc1) ;;
       av1)  tag=(-tag:v av01) ;;
     esac
+    # WebM 1000/1 timebase with -fps_mode vfr causes non-monotonic DTS in mp4.
+    if [[ "$FPS_MODE" == "vfr" ]]; then
+      local r_rate
+      r_rate="$(ffprobe -v error -select_streams v:0 -show_entries stream=r_frame_rate \
+        -of default=noprint_wrappers=1:nokey=1 "$input_file" 2>/dev/null | head -n1 | tr -d '\r' | sed 's/,$//' || true)"
+      if awk -F/ -v r="${r_rate:-0}" 'BEGIN { if (NF==2 && $2>0) exit ($1/$2 > 120) ? 0 : 1; exit (r+0 > 120) ? 0 : 1 }'; then
+        fps_args=(-fps_mode cfr -r 60)
+      fi
+    fi
   fi
 
   build_quality_args
@@ -546,9 +593,10 @@ encode_with_ffmpeg() {
     "${QUALITY_ARGS[@]}" \
     "${pixfmt[@]}" \
     -color_range "$COLOR_RANGE" \
-    -fps_mode "$FPS_MODE" \
+    "${fps_args[@]}" \
     "${tag[@]}" \
     "${audio[@]}" \
+    "${movflags[@]}" \
     -sn \
     -dn \
     -max_muxing_queue_size 4096 \
@@ -586,11 +634,15 @@ process_video() {
     return 0
   fi
 
+  # Release the output reservation even if the job exits early or is killed.
+  reserved_output="$output_file"
+  trap 'release_output_reservation "$reserved_output"' EXIT
+
   safe_rel_log="$(safe_name "$rel")"
   output_hash="$(hash_string "$output_file")"
   temp_name="${output_hash}.${filename_no_ext}.partial.$OUTPUT_EXTENSION"
   temp_output="$ENCODING_PARTIAL_DIR/$temp_name"
-  job_log="$LOG_DIR/job_${index}_${safe_rel_log}.log"
+  job_log="$(mktemp "$LOG_DIR/job_${index}_${safe_rel_log:0:64}_XXXXXX.log")"
 
   {
     echo "============================================================"
@@ -600,10 +652,10 @@ process_video() {
     echo "Relative:         $rel"
     echo "Final output:     $output_file"
     echo "Temp output:      $temp_output"
+    echo "Video encoder:    $VIDEO_ENCODER"
     echo "CQ:               $CQ"
-    echo "Preset:           $NVENC_PRESET"
     echo "Max height:       $MAX_HEIGHT"
-    echo "Audio:            Opus stereo $AUDIO_BITRATE"
+    echo "Audio:            $AUDIO_ENCODER $AUDIO_BITRATE"
     echo "FPS mode:         $FPS_MODE"
     echo "Color:            $COLOR_RANGE"
     echo "Delete originals: $DELETE_ORIGINALS"
@@ -662,8 +714,13 @@ process_video() {
 
   # Final move:
   # This is the only write into OUTPUT_DIR.
-  # At this point the file is a complete, validated .mkv.
-  mv -f -- "$temp_output" "$output_file"
+  # At this point the file is a complete, validated output file.
+  if ! move_without_overwrite "$temp_output" "$output_file"; then
+    log "ERROR" "[$index/$total] Output conflict while publishing: $output_file"
+    rm -f -- "$temp_output"
+    move_staged_original_error "$staged_file" "$rel" || true
+    return 1
+  fi
   release_output_reservation "$output_file"
 
   if ! move_staged_original_success "$staged_file" "$rel"; then
@@ -755,7 +812,7 @@ log "INFO" "Parallel jobs:          $PARALLEL_JOBS"
 log "INFO" "CQ:                     $CQ"
 log "INFO" "NVENC preset:           $NVENC_PRESET"
 log "INFO" "Max height:             $MAX_HEIGHT"
-log "INFO" "Output cleanliness:     OUTPUT_DIR receives only complete .mkv files"
+log "INFO" "Output cleanliness:     OUTPUT_DIR receives only complete .$OUTPUT_EXTENSION files"
 
 # ----------------------------
 # Find videos
@@ -816,11 +873,9 @@ for i in "${!VIDEO_FILES[@]}"; do
   status_file="$STATUS_DIR/job_$index.status"
 
   (
-    if process_video "${VIDEO_FILES[$i]}" "$index" "$TOTAL"; then
-      echo "success" > "$status_file"
-    else
-      echo "fail" > "$status_file"
-    fi
+    echo "fail" > "$status_file"
+    process_video "${VIDEO_FILES[$i]}" "$index" "$TOTAL"
+    echo "success" > "$status_file"
   ) &
 done
 
@@ -835,10 +890,10 @@ for status in "$STATUS_DIR"/*.status; do
 
   case "$(cat "$status")" in
     success) SUCCESS_COUNT="$((SUCCESS_COUNT + 1))" ;;
-    fail)    FAIL_COUNT="$((FAIL_COUNT + 1))" ;;
   esac
 done
 
+FAIL_COUNT=$((TOTAL - SUCCESS_COUNT))
 rm -rf "$STATUS_DIR"
 
 log "INFO" "============================================================"
@@ -852,7 +907,7 @@ log "INFO" "Partial temp outputs:   $ENCODING_PARTIAL_DIR"
 log "INFO" "Review originals:       $ORIGINALS_REVIEW_DIR"
 log "INFO" "Errored originals:      $ERROR_DIR"
 log "INFO" "Master log:             $MASTER_LOG"
-log "INFO" "OUTPUT_DIR rule:        only complete .mkv files are written there"
+log "INFO" "OUTPUT_DIR rule:        only complete .$OUTPUT_EXTENSION files are written there"
 log "INFO" "============================================================"
 
 if (( FAIL_COUNT > 0 )); then

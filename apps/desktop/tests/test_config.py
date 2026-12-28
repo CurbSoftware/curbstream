@@ -151,9 +151,12 @@ class TestValidate:
         assert validate(BATCH_SPECS, {"AUDIO_BITRATE": "k"})
 
     def test_ladder_window(self):
-        # MIN must sit below MAX, mirroring run.sh's effective ladder check.
+        # MIN must sit below or equal to MAX, mirroring run.sh's effective ladder check.
         errs = validate(RUNSH_SPECS, {"MIN_RESOLUTION_HEIGHT": "2000"})
         assert any("must be below" in e for e in errs)
+        # Single-tier window (MIN == MAX) is valid when a tier matches.
+        assert validate(RUNSH_SPECS, {"MIN_RESOLUTION_HEIGHT": "720",
+                                      "MAX_RESOLUTION_HEIGHT": "720"}) == []
         # Default window keeps the 360..1080 tiers.
         assert validate(RUNSH_SPECS, {}) == []
         # A window that excludes every tier is rejected like run.sh does.
@@ -164,6 +167,15 @@ class TestValidate:
         errs = validate(RUNSH_SPECS, {"MIN_RESOLUTION_HEIGHT": "361",
                                        "MAX_RESOLUTION_HEIGHT": "479"})
         assert any("no ladder tiers between" in e for e in errs)
+
+    def test_positive_numeric_fields(self):
+        for field in ("HLS_TIME", "PARALLEL_VIDEOS", "PARALLEL_RENDITIONS",
+                      "MIN_RESOLUTION_HEIGHT", "MAX_RESOLUTION_HEIGHT"):
+            assert validate(RUNSH_SPECS, {field: "0"}), field
+            assert validate(RUNSH_SPECS, {field: "-1"}), field
+        for field in ("PARALLEL_JOBS", "MAX_HEIGHT"):
+            assert validate(BATCH_SPECS, {field: "0"}), field
+            assert validate(BATCH_SPECS, {field: "-2"}), field
 
     def test_ladder_row_errors_surface(self):
         bad = DEFAULT_LADDER + "1080p 1080 1920 5000k\n"
@@ -364,6 +376,8 @@ class TestResolveRoots:
     ("/opt/CurbStream/share/curbstream/engine", True),
     ("/tmp/appimage_extracted_99/squashfs-root", True),
     ("/opt/CurbStream/share/videohls-controlroom/engine", True),
+    ("/app/share/curbstream/engine", True),
+    ("/app/lib/curbstream", True),
     ("/srv/curbstream", False),
     ("/srv/Videos/curbstream", False),
 ])

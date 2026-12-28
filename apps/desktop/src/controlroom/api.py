@@ -302,6 +302,8 @@ class Api(QObject):
         return self._guard(self._launch_slot, "batch", overrides_json)
 
     def _launch_slot(self, kind: str, overrides_json: str) -> str:
+        if self._upload_busy:
+            return _dumps({"ok": False, "error": "Wait for the upload to finish."})
         if self._busy():
             return _dumps({"ok": False, "error": "busy"})
         gate = self._wsl_gate()
@@ -368,6 +370,9 @@ class Api(QObject):
         channel = self._channel
 
         def on_line(text: str) -> None:
+            if len(self._lines) >= 5000 and channel in ("run", "batch"):
+                # Long jobs report their final counts in the last lines.
+                del self._lines[:1000]
             if len(self._lines) < 5000:
                 self._lines.append(text)
             self.lineReady.emit(channel, text)  # queued to the GUI thread
@@ -400,8 +405,6 @@ class Api(QObject):
                 parsed = (parsers.parse_check("\n".join(lines))
                           if channel == "check"
                           else parsers.parse_dryrun("\n".join(lines)))
-                # merge, don't replace: the parsed dataclass carries no
-                # ok/exit_code, and dropping them breaks the bridge contract.
                 # merge, don't replace: the parsed dataclass carries no
                 # ok/exit_code, and dropping them breaks the bridge contract.
                 report.update(asdict(parsed))
@@ -606,13 +609,14 @@ class Api(QObject):
     def _batch_log_dir(self) -> Path | None:
         if self._engine is None:
             return None
+        raw = self._effective("batch")["LOG_DIR"]
         if wsl.IS_WINDOWS:
-            wsl_dir = _batch_dir(wsl.to_wsl(str(self._engine.root)),
-                                 self._effective("batch")["LOG_DIR"],
-                                 PurePosixPath)
+            base = wsl.to_wsl(str(self._engine.root))
+            wsl_dir = _batch_dir(base, raw, PurePosixPath)
+            wsl_dir = config.relocate_batch_path(base, "LOG_DIR", wsl_dir, PurePosixPath)
             return Path(wsl.to_host(str(wsl_dir), wsl.distro()))
-        return _batch_dir(self._engine.root,
-                          self._effective("batch")["LOG_DIR"])
+        local_dir = _batch_dir(self._engine.root, raw)
+        return config.relocate_batch_path(self._engine.root, "LOG_DIR", local_dir)
 
     @Slot(str, str, result=str)
     def logRead(self, path: str, tail_bytes: str = "65536") -> str:
@@ -784,15 +788,77 @@ class Api(QObject):
         return _dumps({"ok": True, "error": None,
                        "version": self._engine_version})
 
+    def _resolve_ui_path(self, raw: str, for_open: bool = False) -> Path:
+        """Expand engine symbolic anchors ($SCRIPT_DIR/$WORK_ROOT/$RUN_DIR)
+        and packaged relocation so pickers and Open buttons hit real dirs."""
+        text = (raw or "").strip()
+        if not text:
+            if self._engine:
+                if config.is_packaged_path(self._engine.root):
+                    return config.user_media_root()
+                return self._engine.root
+            return Path.home()
+        if self._engine is not None:
+            engine_root = self._engine.root
+            if text.startswith("$SCRIPT_DIR"):
+                roots = self._host_roots()
+                work = roots.get("work") or engine_root
+                text = text.replace("$WORK_ROOT", str(work)).replace("$SCRIPT_DIR", str(engine_root))
+                p = Path(text).expanduser()
+                if config.is_packaged_path(engine_root) and config.is_packaged_path(p):
+                    for key, spec_val in (
+                        ("input", "video"), ("hls", "hls"), ("processed", "video-done"),
+                    ):
+                        if str(p).rstrip("/").endswith(f"/{spec_val}") and key in roots:
+                            p = roots[key]
+                            break
+                    else:
+                        p = work
+            elif text.startswith("$WORK_ROOT"):
+                roots = self._host_roots()
+                work = roots.get("work") or engine_root
+                p = Path(text.replace("$WORK_ROOT", str(work))).expanduser()
+            elif text.startswith("$RUN_DIR"):
+                p = _batch_dir(engine_root, text)
+                if config.is_packaged_path(engine_root):
+                    rel = text[len("$RUN_DIR"):].lstrip("/")
+                    leaf_map = {
+                        "notencoded": "INPUT_DIR",
+                        "encoded": "OUTPUT_DIR",
+                        "encode-working": "ENCODING_WORK_DIR",
+                        "review-originals": "ORIGINALS_REVIEW_DIR",
+                        "error-originals": "ERROR_DIR",
+                        "encode-logs": "LOG_DIR",
+                    }
+                    var = leaf_map.get(rel.split("/", 1)[0])
+                    if var:
+                        p = config.relocate_batch_path(engine_root, var, p)
+                    else:
+                        p = config.user_media_root() / "batch"
+            else:
+                p = Path(text).expanduser()
+        else:
+            p = Path(text).expanduser()
+        if not for_open and not p.exists():
+            for parent in p.parents:
+                if parent.exists():
+                    return parent
+        return p
+
+    def _start_dir(self, current: str) -> str:
+        if current:
+            start = str(self._resolve_ui_path(current, for_open=False))
+        else:
+            start = str(self._resolve_ui_path("", for_open=False))
+        if wsl.IS_WINDOWS:
+            start = wsl.to_host(start, wsl.distro())
+        return start
+
     @Slot(str, result=str)
     def pickDirectory(self, current: str) -> str:
         try:
-            start = current or (str(self._engine.root) if self._engine
-                                else str(Path.home()))
+            start = self._start_dir(current)
             parent = self.parent() if isinstance(self.parent(), QWidget) else None
-            if wsl.IS_WINDOWS:
-                # the native dialog needs a Windows path to start in
-                start = wsl.to_host(start, wsl.distro())
             picked = QFileDialog.getExistingDirectory(parent, "Choose directory",
                                                       start) or ""
             # the dialog returns a Windows path (or a \\wsl.localhost browse);
@@ -805,11 +871,8 @@ class Api(QObject):
     @Slot(str, result=str)
     def pickFile(self, current: str) -> str:
         try:
-            start = current or (str(self._engine.root) if self._engine
-                                else str(Path.home()))
+            start = self._start_dir(current)
             parent = self.parent() if isinstance(self.parent(), QWidget) else None
-            if wsl.IS_WINDOWS:
-                start = wsl.to_host(start, wsl.distro())
             picked, _filt = QFileDialog.getOpenFileName(
                 parent, "Choose a video", start,
                 "Videos (*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.mpg *.mpeg "
@@ -823,11 +886,8 @@ class Api(QObject):
     @Slot(str, result=str)
     def pickFiles(self, current: str) -> str:
         try:
-            start = current or (str(self._engine.root) if self._engine
-                                else str(Path.home()))
+            start = self._start_dir(current)
             parent = self.parent() if isinstance(self.parent(), QWidget) else None
-            if wsl.IS_WINDOWS:
-                start = wsl.to_host(start, wsl.distro())
             picked, _filt = QFileDialog.getOpenFileNames(
                 parent, "Choose videos", start,
                 "Videos (*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.mpg *.mpeg "
@@ -914,6 +974,9 @@ class Api(QObject):
                            fallback='{"ok": false, "error": "internal error", "input_root": null}')
 
     def _stage_job(self, items_json: str) -> str:
+        if self._busy() or self._upload_busy:
+            return _dumps({"ok": False, "input_root": None,
+                           "error": "Wait for the current job to finish."})
         data = json.loads(items_json or "{}")
         items = data.get("items") if isinstance(data, dict) else data
         if isinstance(data, dict) and "output_names" in data and not items:
@@ -1080,8 +1143,19 @@ class Api(QObject):
 
     @Slot(str)
     def openPath(self, path: str) -> None:
-        self._guard(lambda: QDesktopServices.openUrl(
-            QUrl.fromLocalFile(str(Path(path).expanduser()))))
+        def _open():
+            target = self._resolve_ui_path(path, for_open=True)
+            if not target.exists():
+                media_root = config.user_media_root()
+                if media_root == target or media_root in target.parents:
+                    target.mkdir(parents=True, exist_ok=True)
+                else:
+                    for parent in target.parents:
+                        if parent.exists():
+                            target = parent
+                            break
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+        self._guard(_open)
 
     @Slot(str)
     def revealFile(self, path: str) -> None:

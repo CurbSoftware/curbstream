@@ -642,9 +642,12 @@ export async function render(root) {
   }
 
   function paint() {
+    const active = document.activeElement;
+    const key = body.contains(active) && ['tier', 'hw', 'pick', 'act'].find((attr) => active.dataset[attr]);
     paintRail();
     paintBody();
     paintFoot();
+    if (key) body.querySelector(`[data-${key}="${CSS.escape(active.dataset[key])}"]`)?.focus({ preventScroll: true });
   }
 
   function scheduleClash() {
@@ -736,6 +739,7 @@ export async function render(root) {
       AUDIO_CODEC: 'aac',
       HWACCEL: hw === 'gpu' ? 'auto' : 'none',
       ARCHIVE_SOURCE: 'false',
+      PARALLEL_VIDEOS: '1',
     };
   }
 
@@ -850,10 +854,12 @@ export async function render(root) {
   function finishRun(r) {
     runReport = r || { ok: false, error: 'The conversion failed.' };
     const cancelled = !!r?.cancelled;
+    const failed = r?.failed || 0;
     const succeeded = r?.succeeded || 0;
+    const complete = !cancelled && !!r?.ok && failed === 0 && succeeded >= selectedItems().length && succeeded > 0;
     phase = 'done';
     paint();
-    if (accountId && !cancelled && succeeded > 0) beginUpload();
+    if (accountId && complete) beginUpload();
   }
 
   async function start() {

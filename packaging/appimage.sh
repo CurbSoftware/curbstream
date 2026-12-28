@@ -136,17 +136,25 @@ assemble_appdir() {
      "$APPDIR/usr/share/icons/hicolor/512x512/apps/$APP_NAME.png"
   cp "$PKG_DIR/icon-512.png" "$APPDIR/$APP_NAME.png"  # linuxdeploy also
                                                       # picks up root icons
-  cat > "$APPDIR/$APP_NAME.desktop" <<DESKTOP
+  mkdir -p "$APPDIR/usr/share/metainfo"
+  if [[ -f "$PKG_DIR/com.curbsoftware.CurbStream.metainfo.xml" ]]; then
+    cp "$PKG_DIR/com.curbsoftware.CurbStream.metainfo.xml" \
+       "$APPDIR/usr/share/metainfo/com.curbsoftware.CurbStream.metainfo.xml"
+  fi
+  cat > "$APPDIR/usr/share/applications/com.curbsoftware.CurbStream.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=Control Room
-Comment=Desktop control for the CurbStream pipeline
+Name=CurbStream
+GenericName=HLS Video Pipeline
+Comment=Turn any video into adaptive-bitrate HLS
 Exec=$APP_NAME
 Icon=$APP_NAME
-Categories=AudioVideo;Video;Utility;
+Categories=AudioVideo;Video;
 StartupWMClass=$APP_NAME
 Terminal=false
 DESKTOP
+  cp "$APPDIR/usr/share/applications/com.curbsoftware.CurbStream.desktop" \
+     "$APPDIR/com.curbsoftware.CurbStream.desktop"
   write_apprun
 }
 
@@ -164,7 +172,19 @@ fetch() {  # fetch <url> <dest>; succeeds or leaves nothing behind
 }
 
 deploy() {  # deploy [extra linuxdeploy args...]; returns nonzero on failure
-  ( cd "$PKG_DIR" && env APPIMAGE_EXTRACT_AND_RUN=1 \
+  # Isolate each attempt so linuxdeploy never moves files out of ~/Documents
+  # and a failed plugin run cannot supply a stale image to the retry.
+  DEPLOY_DIR="$(mktemp -d "$BUILD_DIR/attempt-XXXXXXXX")" || return 1
+  mkdir -p "$DEPLOY_DIR/Documents" || return 1
+  local -a env_args=(
+    APPIMAGE_EXTRACT_AND_RUN=1
+    "HOME=$DEPLOY_DIR"
+    "LDAI_OUTPUT=$DEPLOY_DIR/${APPIMAGE_PATH##*/}"
+  )
+  if [[ -s "$CACHE/runtime-x86_64" ]]; then
+    env_args+=("LDAI_RUNTIME_FILE=$CACHE/runtime-x86_64")
+  fi
+  ( cd "$DEPLOY_DIR" && env "${env_args[@]}" \
       "$CACHE/linuxdeploy-x86_64.AppImage" --appdir "$APPDIR" "$@" )
 }
 
@@ -194,13 +214,11 @@ download into $CACHE/:
 (chmod +x), then from $PKG_DIR run:
   APPIMAGE_EXTRACT_AND_RUN=1 cache/linuxdeploy-x86_64.AppImage \
     --appdir $APP_NAME.AppDir --output appimage
-Continuing without the AppImage.
+No new AppImage was produced. The previous output is unchanged.
 
 TODO
     return 1
   fi
-  rm -f "$PKG_DIR"/*-x86_64.AppImage  # linuxdeploy names it after the
-                                      # desktop Name=; we rename below
 
   local -a extra=()
   local qmake
@@ -228,23 +246,19 @@ system-Qt builds; PyInstaller already bundles all of Qt here)" >&2
   grep -q QTWEBENGINE_DISABLE_SANDBOX "$APPDIR/AppRun" \
     || die "linuxdeploy replaced our AppRun — check the built image"
 
-  local produced="" candidate mtime newest=0
-  local -a candidates=()
+  # linuxdeploy may use the desktop entry name or the isolated Documents folder.
   shopt -s nullglob
-  candidates+=("$PKG_DIR"/*-x86_64.AppImage)
-  [[ -d "$HOME/Documents" ]] && candidates+=("$HOME/Documents"/*-x86_64.AppImage)
+  local -a candidates=("$DEPLOY_DIR"/*.AppImage "$DEPLOY_DIR"/Documents/*.AppImage)
   shopt -u nullglob
-  for candidate in "${candidates[@]}"; do
-    case "$(basename "$candidate")" in
-      linuxdeploy*|linuxdeploy-plugin*) continue ;;
-    esac
-    mtime="$(stat -c %Y "$candidate")"
-    if (( mtime > newest )); then
-      newest=$mtime
-      produced=$candidate
-    fi
-  done
-  [[ -n "$produced" ]] || die "linuxdeploy reported success but produced no AppImage"
+  [[ ${#candidates[@]} -eq 1 ]] || die "expected one fresh CurbStream image (got ${#candidates[@]})"
+  local produced="${candidates[0]}"
+  case "${produced##*/}" in
+    "${APPIMAGE_PATH##*/}"|CurbStream-x86_64.AppImage|Control_Room-x86_64.AppImage|"Control Room-x86_64.AppImage") ;;
+    *) die "unexpected CurbStream image name: ${produced##*/}" ;;
+  esac
+  [[ -f "$produced" && -s "$produced" && -x "$produced" && ! -L "$produced" ]] \
+    || die "linuxdeploy did not produce an executable AppImage"
+  smoke "$produced"
   [[ "$produced" == "$APPIMAGE_PATH" ]] || mv "$produced" "$APPIMAGE_PATH"
   chmod +x "$APPIMAGE_PATH"
   printf 'AppImage: %s  (%s)\n' "$APPIMAGE_PATH" "$(du -h "$APPIMAGE_PATH" | cut -f1)"
@@ -253,7 +267,7 @@ system-Qt builds; PyInstaller already bundles all of Qt here)" >&2
 # --- post-build smoke -------------------------------------------------------------
 
 smoke() {
-  local appimage="$APPIMAGE_PATH"
+  local appimage="$1"
   [[ -f "$appimage" ]] || { echo "SMOKE: skipped (no AppImage)" >&2; return 0; }
   log "smoke: --list-views"
   "$appimage" --appimage-extract-and-run --list-views >/dev/null \
@@ -270,11 +284,12 @@ smoke() {
 }
 
 main() {
+  BUILD_DIR="$(mktemp -d "$PKG_DIR/.curbstream-build-XXXXXXXX")"
+  trap 'rm -rf -- "$BUILD_DIR"' EXIT
   render_icon
   build_bundle
   assemble_appdir
-  run_linuxdeploy || true
-  smoke
+  run_linuxdeploy
   log "done"
 }
 

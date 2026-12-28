@@ -76,7 +76,11 @@ function renderEngine() {
   const el = $('sb-engine');
   if (!el) return;
   const v = state.engineVersion;
-  el.textContent = v && v !== 'unknown' ? `ENGINE v${v}` : 'ENGINE';
+  if (v && v !== 'unknown') {
+    el.textContent = /^\d/.test(v) ? `ENGINE v${v}` : `ENGINE ${v}`;
+  } else {
+    el.textContent = 'ENGINE';
+  }
 }
 
 function renderDisk() {

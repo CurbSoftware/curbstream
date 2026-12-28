@@ -27,7 +27,7 @@ const CSS = `
 .seg > button:last-child { border-right:none; }
 .seg > button:hover { color:var(--ink-2); background:var(--bg-raise); }
 .seg > button[aria-selected="true"] { color:var(--amber); background:var(--amber-a08); }
-.lib-pkg { cursor:pointer; text-align:left; }
+.lib-pkg { cursor:pointer; text-align:left; overflow-wrap:anywhere; }
 .lib-pkg:hover, .lib-pkg:focus-visible { border-color:var(--amber); }
 .lib-scrim {
   position:fixed; inset:0; z-index:70; background:var(--bg-glass);
@@ -35,12 +35,13 @@ const CSS = `
 }
 .lib-scrim.on { opacity:1; pointer-events:auto; }
 .lib-drawer {
-  position:fixed; top:0; right:0; bottom:0; z-index:71; width:min(640px,94vw);
+  position:fixed; top:0; right:0; bottom:0; z-index:71; width:min(700px,94vw);
   display:flex; flex-direction:column; background:var(--bg-panel);
   border-left:1px solid var(--hairline-strong); box-shadow:var(--shadow-lg);
   transform:translateX(102%); transition:transform var(--dur-slow) var(--ease-out);
 }
 .lib-drawer.on { transform:none; }
+.lib-drawer .tbl td, .lib-drawer .tbl th { padding-inline:var(--s-2); overflow-wrap:anywhere; }
 .lib-drawer-head {
   display:flex; align-items:center; gap:var(--s-4);
   padding:var(--s-5) var(--s-6); border-bottom:1px solid var(--hairline);
@@ -115,7 +116,7 @@ export async function render(root) {
     </div>
     <div id="lib-body" role="tabpanel"></div>
     <div class="lib-scrim" id="lib-scrim" aria-hidden="true"></div>
-    <aside class="lib-drawer" id="lib-drawer" role="dialog" aria-modal="true" aria-label="Package detail" hidden>
+    <aside class="lib-drawer" id="lib-drawer" role="dialog" aria-modal="true" aria-label="Package detail" hidden inert>
       <div class="lib-drawer-head">
         <h2 id="lib-drawer-name">—</h2>
         <span class="spacer"></span>
@@ -226,7 +227,9 @@ export async function render(root) {
     openName = name;
     drawerNameEl.textContent = name;
     drawerEl.hidden = false;
+    drawerEl.inert = false;
     requestAnimationFrame(() => {
+      if (openName !== name) return;
       drawerEl.classList.add('on');
       scrimEl.classList.add('on');
       scrimEl.setAttribute('aria-hidden', 'false');
@@ -239,6 +242,7 @@ export async function render(root) {
   function closeDrawer() {
     if (!openName) return;
     openName = null;
+    drawerEl.inert = true;
     drawerEl.classList.remove('on');
     scrimEl.classList.remove('on');
     scrimEl.setAttribute('aria-hidden', 'true');

@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import time
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from . import wsl
@@ -95,13 +96,16 @@ def scan_library(hls_root: str | Path) -> list[Package]:
         return []
     for manifest in manifests:
         directory = manifest.parent
-        pkg = Package(name=directory.name, path=directory, master=directory / "master.m3u8")
+        name = directory.relative_to(root).as_posix()
+        pkg = Package(name=name, path=directory, master=directory / "master.m3u8")
         try:
             pkg.mtime = manifest.stat().st_mtime
         except OSError:
             pass
         try:
             pkg.meta = json.loads(manifest.read_text(encoding="utf-8"))
+            if not isinstance(pkg.meta, dict):
+                raise ValueError("expected a metadata object")
         except (OSError, ValueError) as exc:
             pkg.meta = {}
             pkg.error = f"package.json unreadable: {exc}"
@@ -112,7 +116,7 @@ def scan_library(hls_root: str | Path) -> list[Package]:
         else:
             try:
                 pkg.tiers = parse_master(pkg.master.read_text(encoding="utf-8"))
-            except OSError as exc:
+            except (OSError, UnicodeError) as exc:
                 pkg.error = f"master.m3u8 unreadable: {exc}"
             if not pkg.error and not pkg.tiers:
                 pkg.error = "master.m3u8 has no variants"
@@ -128,37 +132,127 @@ def archive_list(processed_root: str | Path) -> list[Path]:
     return sorted(p for p in root.rglob("*") if p.is_file())
 
 
-def verify_package(master: str | Path, ffmpeg: str = "ffmpeg", timeout: float = 300.0) -> VerifyResult:
-    """Decode-test a package end to end.
+def _local_file(root: Path, relative: str) -> Path:
+    path = (root / relative).resolve()
+    root_resolved = root.resolve()
+    if root_resolved not in path.parents:
+        raise ValueError(f"Path escapes package: {relative}")
+    raw = root / relative
+    if raw.is_symlink() or raw.parent.is_symlink() or not path.is_file() or path.stat().st_size == 0:
+        raise ValueError(f"Missing, empty or redirected file: {relative}")
+    return path
 
-    Asserts on EXIT STATUS ONLY: MPEG-TS probing legitimately emits a
-    benign "non-existing SPS 0 referenced in buffering period" warning,
-    so stderr content must never fail a verify (see CLAUDE.md).
+
+def _check_playlist(root: Path, uri: str, caption: bool = False) -> tuple[Path, list[Decimal]]:
+    """Validate playlist completeness, segment files, and durations."""
+    if not uri or uri.startswith("/") or ".." in Path(uri).parts:
+        raise ValueError(f"Unsupported package playlist: {uri}")
+    path = _local_file(root, uri)
+    lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    if not lines or lines[0] != "#EXTM3U" or lines[-1] != "#EXT-X-ENDLIST":
+        raise ValueError(f"Incomplete playlist: {uri}")
+    durations: list[Decimal] = []
+    for index, line in enumerate(lines):
+        if line == '#EXT-X-MAP:URI="init.mp4"' and not caption:
+            _local_file(path.parent, "init.mp4")
+        elif line.startswith("#"):
+            if line.startswith("#EXT-X-MAP:") and not caption:
+                raise ValueError(f"Unsupported map entry in {uri}")
+            continue
+        else:
+            m = re.fullmatch(r"#EXTINF:([0-9]+(?:\.[0-9]+)?),", lines[index - 1] if index > 0 else "")
+            if not m:
+                raise ValueError(f"Missing EXTINF before {line} in {uri}")
+            try:
+                dur = Decimal(m.group(1))
+            except InvalidOperation as exc:
+                raise ValueError(f"Invalid duration in {uri}") from exc
+            if dur <= 0:
+                raise ValueError(f"Invalid duration in {uri}")
+            durations.append(dur)
+            seg_path = _local_file(path.parent, line)
+            if caption:
+                head = seg_path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+                first = head[0] if head else ""
+                if not re.fullmatch(r"WEBVTT(?:[ \t].*)?", first):
+                    raise ValueError(f"Invalid WebVTT header in {line}")
+    if not durations:
+        raise ValueError(f"No segments listed in {uri}")
+    return path, durations
+
+
+def verify_package(master: str | Path, ffmpeg: str = "ffmpeg", timeout: float = 300.0) -> VerifyResult:
+    """Validate structure and decode-test every variant in a package.
+
+    Asserts on EXIT STATUS ONLY for ffmpeg decodes: MPEG-TS probing
+    legitimately emits a benign "non-existing SPS 0 referenced in buffering
+    period" warning, so stderr content must never fail a healthy decode.
     """
     master = Path(master)
     started = time.monotonic()
-    target = wsl.to_wsl(str(master)) if wsl.IS_WINDOWS else str(master)
-    cmd = [ffmpeg, "-v", "fatal", "-allowed_extensions", "ALL", "-i", target,
-           "-f", "null", "-"]
-    if wsl.IS_WINDOWS:  # decode check runs inside WSL, like the engine
-        cmd = wsl.wrap_argv(cmd, wsl.distro())
     try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-        return VerifyResult(
-            ok=proc.returncode == 0,
-            exit_code=proc.returncode,
-            stderr_tail=proc.stderr[-2000:],
-            duration_s=time.monotonic() - started,
-        )
+        if not master.is_file():
+            return VerifyResult(False, 1, f"master.m3u8 missing: {master}", time.monotonic() - started)
+        root = master.parent
+        text = master.read_text(encoding="utf-8")
+        tiers = parse_master(text)
+        if not tiers:
+            raise ValueError("master.m3u8 has no variants")
+
+        seen_uris: set[str] = set()
+        variants: list[tuple[Tier, Path, list[Decimal]]] = []
+        for tier in tiers:
+            if tier.uri in seen_uris:
+                raise ValueError(f"Duplicate variant playlist: {tier.uri}")
+            seen_uris.add(tier.uri)
+            vpath, durs = _check_playlist(root, tier.uri, caption=False)
+            variants.append((tier, vpath, durs))
+
+        base_durs = variants[0][2]
+        for tier, _vpath, durs in variants[1:]:
+            if len(durs) != len(base_durs) or any(
+                abs(a - b) > Decimal("0.05") for a, b in zip(durs, base_durs)
+            ):
+                raise ValueError(f"Variant segment timings disagree: {tier.uri}")
+
+        for line in text.splitlines():
+            if line.startswith("#EXT-X-MEDIA:"):
+                attrs = dict(_RE_ATTR.findall(line.split(":", 1)[1]))
+                if attrs.get("TYPE") == "SUBTITLES":
+                    uri = attrs.get("URI", "").strip('"')
+                    if uri.lower().endswith(".m3u8"):
+                        _check_playlist(root, uri, caption=True)
+                    else:
+                        vtt = _local_file(root, uri)
+                        first = (vtt.read_text(encoding="utf-8-sig", errors="replace").splitlines() or [""])[0]
+                        if not re.fullmatch(r"WEBVTT(?:[ \t].*)?", first):
+                            raise ValueError(f"Invalid WebVTT header in {uri}")
+
+        for tier, vpath, _durs in variants:
+            remaining = max(1.0, started + timeout - time.monotonic())
+            target = wsl.to_wsl(str(vpath)) if wsl.IS_WINDOWS else str(vpath)
+            cmd = [ffmpeg, "-v", "fatal", "-allowed_extensions", "ALL", "-i", target,
+                   "-f", "null", "-"]
+            if wsl.IS_WINDOWS:  # decode check runs inside WSL, like the engine
+                cmd = wsl.wrap_argv(cmd, wsl.distro())
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=remaining,
+            )
+            if proc.returncode != 0:
+                return VerifyResult(
+                    ok=False,
+                    exit_code=proc.returncode,
+                    stderr_tail=f"{tier.uri}\n{proc.stderr[-1800:]}",
+                    duration_s=time.monotonic() - started,
+                )
+        return VerifyResult(True, 0, "", time.monotonic() - started)
     except subprocess.TimeoutExpired:
         return VerifyResult(False, None, f"timeout after {timeout}s", time.monotonic() - started)
-    except OSError as exc:
-        return VerifyResult(False, None, str(exc), time.monotonic() - started)
+    except (OSError, ValueError, UnicodeError) as exc:
+        return VerifyResult(False, 1, str(exc), time.monotonic() - started)
 
 
 def disk_usage(roots: dict[str, Path]) -> dict[str, dict]:

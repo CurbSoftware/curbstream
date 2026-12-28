@@ -313,11 +313,15 @@ def parse_ladder(text: str) -> tuple[list[LadderRow], list[str]]:
                           f"audio_bitrate), got {len(tokens)}")
             continue
         label, h, w, vb, mx, bf, ab = tokens
-        if not (_is_int(h) and _is_int(w)):
+        if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", label)
+                or label == "subtitles" or any(row.label == label for row in rows)):
+            errors.append(f"line {lineno}: unsafe or duplicate tier label '{label}'")
+            continue
+        if not all(re.fullmatch(r"[1-9][0-9]{0,5}", n) for n in (h, w)):
             errors.append(f"line {lineno}: height and width must be integers "
                           f"(got '{h}' '{w}')")
             continue
-        bad = [v for v in (vb, mx, bf, ab) if not BITRATE_RE.fullmatch(v)]
+        bad = [v for v in (vb, mx, bf, ab) if not re.fullmatch(r"[1-9][0-9]{0,9}[kKmM]?", v)]
         if bad:
             errors.append(f"line {lineno}: not a bitrate: {', '.join(repr(b) for b in bad)}")
             continue
@@ -362,6 +366,11 @@ def validate(specs: dict[str, FieldSpec], values: dict[str, str]) -> list[str]:
             errors.append(f"{name} must be one of {'|'.join(spec.choices)} (got '{v}')")
         elif spec.kind == "int" and not _is_int(v):
             errors.append(f"{name} must be an integer (got '{v}')")
+        elif (name in {"MIN_RESOLUTION_HEIGHT", "MAX_RESOLUTION_HEIGHT", "HLS_TIME",
+                       "PARALLEL_VIDEOS", "PARALLEL_RENDITIONS", "PARALLEL_JOBS",
+                       "MAX_HEIGHT"}
+              and not re.fullmatch(r"[1-9][0-9]{0,5}", v)):
+            errors.append(f"{name} must be a positive integer (got '{v}')")
         elif spec.kind == "bool" and v not in _BOOL_VALUES:
             errors.append(f"{name} must be exactly 'true' or 'false' (got '{v}')")
         elif spec.kind == "bitrate" and not BITRATE_RE.fullmatch(v):
@@ -380,8 +389,8 @@ def validate(specs: dict[str, FieldSpec], values: dict[str, str]) -> list[str]:
         lo, hi = int(min_h), int(max_h)
         rows, row_errors = parse_ladder(values.get("LADDER", ladder.default))
         errors.extend(f"LADDER {e}" for e in row_errors)
-        if lo >= hi:
-            errors.append(f"MIN_RESOLUTION_HEIGHT={lo} must be below "
+        if lo > hi:
+            errors.append(f"MIN_RESOLUTION_HEIGHT={lo} must be below or equal to "
                           f"MAX_RESOLUTION_HEIGHT={hi}")
         elif not any(lo <= r.height <= hi for r in rows):
             errors.append(f"no ladder tiers between MIN_RESOLUTION_HEIGHT={lo} "
@@ -408,13 +417,15 @@ def user_media_root(pathcls=Path):
 
 
 def is_packaged_path(path) -> bool:
-    """True when a path lives in the AppImage mount or the installed tree."""
+    """True when a path lives in an AppImage mount, Flatpak /app, or installed tree."""
     text = str(path).replace("\\", "/")
     return (
         "/.mount_" in text
         or "/share/curbstream" in text
         or "/share/videohls-controlroom" in text
         or "/tmp/appimage_extracted_" in text
+        or text == "/app"
+        or text.startswith("/app/")
     )
 
 

@@ -67,3 +67,19 @@ def test_probe_non_media_file(tmp_path):
     junk.write_bytes(b"definitely not an mp4")
     info = ffprobe.probe(junk)
     assert info.error  # reported, not raised
+
+
+def test_probe_strips_trailing_commas_and_rejects_1000fps_vfr(tmp_path, monkeypatch):
+    calls = iter([
+        "width=1080,\nheight=1920,\ncodec_name=h264,\nr_frame_rate=1000/1,\navg_frame_rate=0/0,\nnb_frames=362,\n",
+        "1,\n",
+        "6.817000,\n",
+    ])
+    monkeypatch.setattr(ffprobe, "_run", lambda *a, **k: next(calls))
+    info = ffprobe.probe(tmp_path / "rec.webm")
+    assert info.error is None
+    assert (info.width, info.height) == (1080, 1920)
+    assert info.codec == "h264"
+    assert info.has_audio is True
+    assert info.duration_s == pytest.approx(6.817)
+    assert info.fps == pytest.approx(362 / 6.817, abs=0.05)

@@ -22,11 +22,11 @@ from .api import Api
 
 APP_NAME = "curbstream"
 WINDOW_TITLE = "Control Room - CurbStream"
-MIN_SIZE = (1440, 900)
+MIN_SIZE = (1024, 640)
 
 
 def resolve_frontend() -> Path | None:
-    """$CONTROLROOM_FRONTEND → dev checkout → frozen share dir."""
+    """$CONTROLROOM_FRONTEND → dev checkout → frozen share dir → Flatpak."""
     env = os.environ.get("CONTROLROOM_FRONTEND")
     if env:
         p = Path(env).expanduser()
@@ -44,6 +44,9 @@ def resolve_frontend() -> Path | None:
                 / "frontend" / "index.html")
         if cand.is_file():
             return cand
+    flatpak_cand = Path("/app/share") / APP_NAME / "frontend" / "index.html"
+    if flatpak_cand.is_file():
+        return flatpak_cand
     return None
 
 
@@ -51,6 +54,10 @@ class Window(QWebEngineView):
     def __init__(self, frontend: Path | None):
         super().__init__()
         self.setMinimumSize(*MIN_SIZE)
+        screen = self.screen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            self.resize(min(1440, available.width()), min(900, available.height()))
         self.setWindowTitle(WINDOW_TITLE)
         self.setContextMenuPolicy(Qt.NoContextMenu)
         page = self.page()

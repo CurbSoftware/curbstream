@@ -22,14 +22,18 @@ _ASSIGN_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=")
 _QUOTED_RE = re.compile(r'^"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$')
 # The inner part of ${NAME:-value}, value captured greedily up to the final }.
 _PARAM_RE = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*:-(.*)\}$", re.S)
+_HEREDOC_START_RE = re.compile(
+    r'^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)="\$\{\1:-\$\(cat <<\'([A-Za-z_][A-Za-z0-9_]*)\'\s*$'
+)
 _TRAILING_COMMENT_RE = re.compile(r"\s#")
 
 
 def read_env(path) -> dict[str, str]:
     """Parse a .env into a plain str dict.
 
-    Handles both ``VAR=value`` and ``VAR="${VAR:-value}"`` forms; the
-    ``${NAME:-...}`` wrapper is unwrapped and double-quote escapes are
+    Handles ``VAR=value``, ``VAR="${VAR:-value}"``, and heredoc blocks
+    such as ``LADDER="${LADDER:-$(cat <<'LADDER_EOF' ... LADDER_EOF\\n)}"``.
+    The ``${NAME:-...}`` wrapper is unwrapped and double-quote escapes are
     decoded. Comments, blank and unparseable lines are skipped silently
     (write_env preserves the latter from the existing file). A missing file
     yields {}.
@@ -39,7 +43,25 @@ def read_env(path) -> dict[str, str]:
     except OSError:
         return {}
     values: dict[str, str] = {}
-    for line in text.splitlines():
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        hm = _HEREDOC_START_RE.match(line)
+        if hm:
+            name, tag = hm.group(1), hm.group(2)
+            body: list[str] = []
+            i += 1
+            while i < len(lines) and lines[i] != tag:
+                body.append(lines[i])
+                i += 1
+            if i < len(lines) and lines[i] == tag:
+                i += 1
+                if i < len(lines) and lines[i].strip().startswith(')}"'):
+                    i += 1
+                values[name] = ("\n".join(body) + "\n") if body else ""
+            continue
+        i += 1
         m = _ASSIGN_RE.match(line)
         if not m:
             continue
@@ -92,13 +114,19 @@ def env_preview(values: dict[str, str], specs: dict, engine_root: Path,
 
 
 def env_file_path(engine_root: Path) -> Path:
-    """Where a managed .env lives: engine_root/.env when writable, else the
-    user config dir (for read-only engine checkouts)."""
+    """Where a managed .env lives: engine_root/.env when writable and not
+    packaged, else the user config dir (AppImage/Flatpak/read-only trees)."""
+    from .config import config_dir, is_packaged_path
     engine_root = Path(engine_root)
-    if engine_root.is_dir() and os.access(engine_root, os.W_OK):
+    if (not is_packaged_path(engine_root)
+            and engine_root.is_dir() and os.access(engine_root, os.W_OK)):
         return engine_root / ".env"
-    from .config import config_dir
     return config_dir() / "engine.env"
+
+
+def _norm_ladder(v: str) -> str:
+    stripped = v.replace("\r\n", "\n").rstrip("\n")
+    return (stripped + "\n") if stripped else ""
 
 
 def _render(values: dict[str, str], specs: dict, header: str,
@@ -106,19 +134,51 @@ def _render(values: dict[str, str], specs: dict, header: str,
     out = [header.rstrip("\n"), ""]
     for name, spec in specs.items():
         v = values.get(name, spec.default)
+        if spec.kind == "ladder":
+            norm_v = _norm_ladder(v)
+            norm_def = _norm_ladder(spec.default)
+            if norm_v == norm_def:
+                continue
+            if "\r" in v:
+                raise ValueError(f"{name}: value must not contain carriage returns")
+            body_lines = norm_v.splitlines()
+            if any(line == "LADDER_EOF" for line in body_lines):
+                raise ValueError(f"{name}: line must not equal LADDER_EOF")
+            out.append(f'{name}="${{{name}:-$(cat <<\'LADDER_EOF\'')
+            out.extend(body_lines)
+            out.append("LADDER_EOF")
+            out.append(')}"')
+            continue
         if v == spec.default:
             continue
         if "\n" in v or "\r" in v:
             raise ValueError(f"{name}: value must not contain newlines: {v!r}")
         out.append(f'{name}="${{{name}:-{_escape_dq(v)}}}"')
 
-    # Preserve everything except the old header block and the managed keys.
+    # Preserve everything except the old header block and the managed keys
+    # (including bodies of managed heredoc blocks).
     old = existing_text.splitlines() if existing_text else []
     i = 0
     while i < len(old) and (not old[i].strip() or old[i].lstrip().startswith("#")):
         i += 1
-    tail = [line for line in old[i:] if _ASSIGN_RE.match(line) is None
-            or _ASSIGN_RE.match(line).group(1) not in specs]
+    tail: list[str] = []
+    while i < len(old):
+        line = old[i]
+        hm = _HEREDOC_START_RE.match(line)
+        if hm and hm.group(1) in specs:
+            tag = hm.group(2)
+            i += 1
+            while i < len(old) and old[i] != tag:
+                i += 1
+            if i < len(old) and old[i] == tag:
+                i += 1
+                if i < len(old) and old[i].strip().startswith(')}"'):
+                    i += 1
+            continue
+        am = _ASSIGN_RE.match(line)
+        if am is None or am.group(1) not in specs:
+            tail.append(line)
+        i += 1
     if tail:
         out.append("")
         out.extend(tail)

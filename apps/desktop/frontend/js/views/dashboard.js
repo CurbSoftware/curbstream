@@ -144,11 +144,16 @@ export async function render(root) {
       ['ARCHIVE', roots.processed, disk('processed')],
     ].map(([label, path, d]) => {
       const pct = d && d.total_gb ? Math.round((d.used_gb / d.total_gb) * 100) : 0;
+      const freeText = d && d.total_gb
+        ? `${d.free_gb.toFixed(0)} GB FREE / ${d.total_gb} GB`
+        : d && typeof d.error === 'string' && d.error.startsWith('not found:')
+          ? 'NOT CREATED YET'
+          : 'UNKNOWN';
       return `
         <div class="diskrow">
           <span class="dk-label">${esc(label)}</span>
           ${meter(pct)}
-          <span class="dk-free">${d && d.total_gb ? `${d.free_gb.toFixed(0)} GB FREE / ${d.total_gb} GB` : 'UNKNOWN'}</span>
+          <span class="dk-free">${freeText}</span>
           <span class="dk-path">${esc(path || '—')}</span>
         </div>`;
     }).join('');
@@ -254,8 +259,8 @@ export async function render(root) {
 
   subs.push(bus.on('report:check', (r) => {
     report = r && !r.error ? r : report;
-    logMeta.textContent = r && r.error ? `CHECK REFUSED — ${r.error}` : 'CHECK COMPLETE';
-    stream.append(r && r.error ? `[ERROR] ${r.error}` : '[DONE] result: ready.');
+    logMeta.textContent = r && r.error ? `CHECK REFUSED — ${r.error}` : (r && r.ok ? 'CHECK COMPLETE' : 'PROBLEMS FOUND');
+    stream.append(r && r.error ? `[ERROR] ${r.error}` : (r && r.ok ? '[DONE] result: ready.' : '[ERROR] result: problems found.'));
     renderAll();
   }));
 

@@ -336,6 +336,31 @@ resolve_segment_type() {
 # ------------------------------------------------------------
 # Helpers
 # ------------------------------------------------------------
+probe_field() {
+  ffprobe -v error "$@" -of default=noprint_wrappers=1:nokey=1 2>/dev/null \
+    | head -n1 | tr -d '\r' | sed 's/,$//'
+}
+
+hash_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum < "$1" | awk '{print $1}'
+  else
+    python3 -c 'import hashlib, sys; h=hashlib.sha256();
+with open(sys.argv[1], "rb") as f:
+    for chunk in iter(lambda: f.read(1<<20), b""):
+        h.update(chunk)
+print(h.hexdigest())' "$1"
+  fi
+}
+
+hash_string() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    printf '%s' "$1" | sha256sum | awk '{print $1}'
+  else
+    python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode("utf-8", "surrogateescape")).hexdigest())' "$1"
+  fi
+}
+
 bitrate_to_bps() {
   local v="$1"
   case "$v" in
@@ -351,8 +376,8 @@ bitrate_to_bps() {
 video_codec_string() {
   local file="$1" height="$2"
   local profile level
-  profile="$(ffprobe -v error -select_streams v:0 -show_entries stream=profile -of csv=p=0 "$file" 2>/dev/null || true)"
-  level="$(ffprobe -v error -select_streams v:0 -show_entries stream=level -of csv=p=0 "$file" 2>/dev/null || true)"
+  profile="$(probe_field -select_streams v:0 -show_entries stream=profile "$file" || true)"
+  level="$(probe_field -select_streams v:0 -show_entries stream=level "$file" || true)"
   # ffprobe reports -99 or N/A when the level is unknown.
   if [[ ! "$level" =~ ^[0-9]+$ ]]; then
     level=""
@@ -524,17 +549,48 @@ STATE_ROOT="$(abs_path "$STATE_ROOT")"
 LOG_ROOT="$(abs_path "$LOG_ROOT")"
 PROCESSED_ROOT="$(abs_path "$PROCESSED_ROOT")"
 
-mkdir -p "$INPUT_ROOT" "$ENCODED_ROOT" "$HLS_ROOT" "$STATE_ROOT" "$LOG_ROOT"
+# Validate numeric knobs before touching disk.
+for value in "$PARALLEL_VIDEOS" "$PARALLEL_RENDITIONS" "$MAX_RESOLUTION_HEIGHT" "$MIN_RESOLUTION_HEIGHT"; do
+  [[ "$value" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "ERROR: positive integer expected (got '$value')" >&2; exit 2; }
+done
+[[ "$HLS_TIME" =~ ^[0-9]+([.][0-9]+)?$ && "$HLS_TIME" =~ [1-9] ]] || {
+  echo "ERROR: HLS_TIME must be a positive number (got '$HLS_TIME')" >&2; exit 2;
+}
+
+# Only distinct data trees are safe. WORK_ROOT itself may hold wizard
+# temporary input links under WORK_ROOT/jobs/<id>/in, so compare its
+# active children instead.
+declare -a active_roots=("$INPUT_ROOT" "$ENCODED_ROOT" "$HLS_ROOT" "$STATE_ROOT" "$LOG_ROOT")
 if [[ "$ARCHIVE_SOURCE" == "true" ]]; then
-  mkdir -p "$PROCESSED_ROOT"
+  active_roots+=("$PROCESSED_ROOT")
+fi
+python3 - "${active_roots[@]}" <<'PY'
+import itertools, pathlib, sys
+for first, second in itertools.combinations(map(pathlib.Path, sys.argv[1:]), 2):
+    if first == second or first in second.parents or second in first.parents:
+        sys.exit(f"ERROR: overlapping paths: {first} and {second}")
+PY
+
+if ! $DRY_RUN; then
+  mkdir -p "${active_roots[@]}"
 fi
 
 # ------------------------------------------------------------
 # Build the active ladder from LADDER, filtered by MIN/MAX height
 # ------------------------------------------------------------
 ACTIVE_LADDER=()
+declare -A seen_tiers=()
 while read -r label height width vbitrate maxrate bufsize abitrate; do
   [[ -z "${label:-}" || "$label" == \#* ]] && continue
+  if [[ ! "$label" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ || "$label" == "subtitles" ||
+        ! "$height" =~ ^[1-9][0-9]{0,5}$ || ! "$width" =~ ^[1-9][0-9]{0,5}$ ]]; then
+    echo "ERROR: invalid ladder tier: $label" >&2; exit 2
+  fi
+  [[ -z "${seen_tiers[$label]:-}" ]] || { echo "ERROR: duplicate ladder tier: $label" >&2; exit 2; }
+  seen_tiers[$label]=yes
+  for rate in "$vbitrate" "$maxrate" "$bufsize" "$abitrate"; do
+    [[ "$rate" =~ ^[1-9][0-9]{0,9}[kKmM]?$ ]] || { echo "ERROR: invalid $label bitrate: $rate" >&2; exit 2; }
+  done
   (( height > MAX_RESOLUTION_HEIGHT )) && continue
   (( height < MIN_RESOLUTION_HEIGHT )) && continue
   ACTIVE_LADDER+=("$label $height $width $vbitrate $maxrate $bufsize $abitrate")
@@ -551,11 +607,14 @@ fi
 # Regular files, and symlinks whose target is a regular file. The package
 # directory is the path inside INPUT_ROOT (the link's own name), so a staged
 # rename survives. ffmpeg still reads the real file.
-mapfile -d '' VIDEO_FILES < <(
-  find "$INPUT_ROOT" \
-    \( -type f -o \( -type l -xtype f \) \) \
-    -regextype posix-extended -iregex "$VIDEO_EXTENSIONS_REGEX" -print0 | sort -z
-)
+VIDEO_FILES=()
+if [[ -d "$INPUT_ROOT" ]]; then
+  mapfile -d '' VIDEO_FILES < <(
+    find "$INPUT_ROOT" \
+      \( -type f -o \( -type l -xtype f \) \) \
+      -regextype posix-extended -iregex "$VIDEO_EXTENSIONS_REGEX" -print0 | sort -z
+  )
+fi
 
 total="${#VIDEO_FILES[@]}"
 if (( total == 0 )); then
@@ -563,6 +622,30 @@ if (( total == 0 )); then
   echo "Drop files there and re-run, or set INPUT_ROOT to point elsewhere."
   exit 0
 fi
+
+# Verify no duplicate or overlapping nested package keys before encoding.
+python3 - "$INPUT_ROOT" "${VIDEO_FILES[@]}" <<'PY'
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+keys = {}
+for raw in sys.argv[2:]:
+    rel = Path(raw).relative_to(root)
+    stem = rel.name.rsplit(".", 1)[0]
+    if stem in ("", ".", ".."):
+        sys.exit(f"ERROR: invalid package name for {rel}")
+    key = rel.with_name(stem)
+    if key in keys:
+        sys.exit(f"ERROR: duplicate package name '{key}' for {keys[key]} and {rel}")
+    keys[key] = rel
+
+key_list = sorted(keys)
+for key in key_list:
+    for parent in key.parents:
+        if parent in keys:
+            sys.exit(f"ERROR: overlapping package paths: '{parent}' and '{key}'")
+PY
 
 echo "curbstream: $total video(s) to process"
 echo "  encoder:  $VIDEO_ENCODER + $AUDIO_ENCODER  (segments: $SEGMENT_TYPE)"
@@ -574,9 +657,9 @@ if $DRY_RUN; then
   echo "Dry run - nothing will be encoded."
   echo
   for f in "${VIDEO_FILES[@]}"; do
-    src_h="$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$f" 2>/dev/null | head -n1 || true)"
-    src_h="${src_h:-0}"
-    printf '%s  (source height: %s)\n' "${f#"$INPUT_ROOT"/}" "${src_h:-unknown}"
+    src_h="$(probe_field -select_streams v:0 -show_entries stream=height "$f" || true)"
+    [[ "$src_h" =~ ^[0-9]+$ ]] || src_h=0
+    printf '%s  (source height: %s)\n' "${f#"$INPUT_ROOT"/}" "$src_h"
     for row in "${ACTIVE_LADDER[@]}"; do
       # shellcheck disable=SC2086
       set -- $row
@@ -616,7 +699,7 @@ process_video() {
   OUT_DIR="$ENCODED_ROOT/$rel_no_ext"
   RENDITION_DIR="$OUT_DIR/renditions"
   PARTIAL_DIR="$STATE_ROOT/partials/$rel_no_ext"
-  MASTER_LOG="$LOG_ROOT/encode_${safe_name}_$(date '+%Y%m%d_%H%M%S').log"
+  MASTER_LOG="$(mktemp "$LOG_ROOT/encode_${safe_name:0:80}_XXXXXX.log")"
   mkdir -p "$RENDITION_DIR" "$PARTIAL_DIR"
 
   log() { printf '[%s] [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" "${*:2}" | tee -a "$MASTER_LOG"; }
@@ -626,23 +709,122 @@ process_video() {
   rm -f "$PARTIAL_DIR"/*.partial.* 2>/dev/null || true
 
   # ---- Probe source ----
-  local source_h source_w fps_raw GOP_SIZE has_audio
-  source_h="$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$SOURCE" | head -n1)"
-  source_w="$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$SOURCE" | head -n1)"
-  fps_raw="$(ffprobe -v error -select_streams v:0 -show_entries stream=r_frame_rate -of csv=p=0 "$SOURCE" | head -n1 || echo '25/1')"
-  [[ -z "$source_h" ]] && fail "Could not read source resolution"
+  local source_h source_w avg_fps_raw r_fps_raw nb_frames_raw dur_raw GOP_SIZE FORCE_FPS has_audio source_hash
+  source_h="$(probe_field -select_streams v:0 -show_entries stream=height "$SOURCE" || true)"
+  source_w="$(probe_field -select_streams v:0 -show_entries stream=width "$SOURCE" || true)"
+  [[ "$source_h" =~ ^[1-9][0-9]*$ && "$source_w" =~ ^[1-9][0-9]*$ ]] || fail "Could not read source resolution"
 
-  if ffprobe -v error -select_streams a:0 -show_entries stream=index -of csv=p=0 "$SOURCE" 2>/dev/null | grep -q .; then
+  avg_fps_raw="$(probe_field -select_streams v:0 -show_entries stream=avg_frame_rate "$SOURCE" || true)"
+  r_fps_raw="$(probe_field -select_streams v:0 -show_entries stream=r_frame_rate "$SOURCE" || true)"
+  nb_frames_raw="$(probe_field -select_streams v:0 -show_entries stream=nb_frames "$SOURCE" || true)"
+  dur_raw="$(probe_field -show_entries format=duration "$SOURCE" || true)"
+
+  if [[ -n "$(probe_field -select_streams a:0 -show_entries stream=index "$SOURCE" || true)" ]]; then
     has_audio=true
   else
     has_audio=false
   fi
 
+  source_hash="$(hash_file "$SOURCE")"
+
   # Keyframe interval = fps * segment duration, so every rendition
   # gets identical segment boundaries. bash can't do 30000/1001*6.
-  GOP_SIZE="$(python3 -c 'import sys, fractions; print(max(1, round(float(fractions.Fraction(sys.argv[1])) * float(sys.argv[2]))))' "$fps_raw" "$HLS_TIME")"
+  # WebM/MKV screen recordings often report r_frame_rate=1000/1 and
+  # avg_frame_rate=0/0; normalize those to a sane CFR target instead of
+  # encoding 1000 duplicated frames per second.
+  local fps_info
+  fps_info="$(python3 - "$SOURCE" "$r_fps_raw" "$avg_fps_raw" "$nb_frames_raw" "$dur_raw" "$HLS_TIME" <<'PY'
+import fractions, subprocess, sys
 
-  log "INFO" "[$idx/$total] Processing: $rel (${source_w}x${source_h}, audio=$has_audio, gop=$GOP_SIZE)"
+src, r_raw, avg_raw, nb_raw, dur_raw, hls_time = sys.argv[1:]
+
+def parse_rate(raw):
+    raw = (raw or "").strip().rstrip(",")
+    if not raw or raw in ("0/0", "N/A"):
+        return None
+    try:
+        val = fractions.Fraction(raw)
+        return val if val > 0 else None
+    except (ValueError, ZeroDivisionError):
+        return None
+
+def parse_float(raw):
+    raw = (raw or "").strip().rstrip(",")
+    if not raw or raw == "N/A":
+        return None
+    try:
+        val = float(raw)
+        return val if val > 0 else None
+    except ValueError:
+        return None
+
+r_fps = parse_rate(r_raw)
+avg_fps = parse_rate(avg_raw)
+force_fps = ""
+
+if r_fps is not None and 0 < float(r_fps) <= 120:
+    fps = r_fps
+elif avg_fps is not None and 0 < float(avg_fps) <= 120:
+    fps = avg_fps
+    force_fps = str(max(1, round(float(avg_fps))))
+else:
+    dur = parse_float(dur_raw)
+    nb = parse_float(nb_raw)
+    if nb is None and dur is not None:
+        try:
+            out = subprocess.check_output(
+                ["ffprobe", "-v", "error", "-select_streams", "v:0",
+                 "-count_packets", "-show_entries", "stream=nb_read_packets",
+                 "-of", "default=noprint_wrappers=1:nokey=1", src],
+                text=True, stderr=subprocess.DEVNULL,
+            ).splitlines()
+            if out:
+                nb = parse_float(out[0])
+        except (OSError, subprocess.CalledProcessError):
+            nb = None
+    est = (nb / dur) if (nb is not None and dur is not None and dur > 0) else 30.0
+    target = 30 if est <= 35 else 60
+    fps = fractions.Fraction(target, 1)
+    force_fps = str(target)
+
+gop = max(1, round(float(fps) * float(hls_time)))
+print(f"{gop}|{force_fps}")
+PY
+)"
+  GOP_SIZE="${fps_info%%|*}"
+  FORCE_FPS="${fps_info#*|}"
+  [[ "$GOP_SIZE" =~ ^[1-9][0-9]*$ ]] || fail "Could not compute GOP size"
+
+  if [[ -n "$FORCE_FPS" ]]; then
+    log "INFO" "[$idx/$total] Processing: $rel (${source_w}x${source_h}, audio=$has_audio, gop=$GOP_SIZE, force_fps=$FORCE_FPS)"
+  else
+    log "INFO" "[$idx/$total] Processing: $rel (${source_w}x${source_h}, audio=$has_audio, gop=$GOP_SIZE)"
+  fi
+
+  # ---- Stage & validate subtitle sidecars: <source-stem>.<lang>.vtt ----
+  local source_dir source_stem vtt lang
+  local -a found_vtts=() languages=()
+  source_dir="$(dirname -- "$SOURCE")"
+  source_stem="$(basename -- "${SOURCE%.*}")"
+  shopt -s nullglob
+  for vtt in "$source_dir/$source_stem".*.vtt; do
+    lang="${vtt#"$source_dir/$source_stem."}"
+    lang="${lang%.vtt}"
+    [[ "$lang" == *.* ]] && continue
+    [[ "$lang" =~ ^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$ ]] || fail "Invalid subtitle language: $lang"
+    [[ -f "$vtt" && ! -L "$vtt" ]] || fail "Subtitle sidecar must be a regular file: $vtt"
+    python3 - "$vtt" <<'PY'
+import re, sys
+with open(sys.argv[1], "r", encoding="utf-8-sig") as fh:
+    head = fh.read(256)
+first = head.splitlines()[0] if head.splitlines() else ""
+if not re.fullmatch(r"WEBVTT(?:[ \t].*)?", first):
+    sys.exit(f"ERROR: invalid WebVTT subtitle header: {sys.argv[1]}")
+PY
+    found_vtts+=("$vtt")
+    languages+=("$lang")
+  done
+  shopt -u nullglob
 
   # ---- Encode renditions (parallel, no upscaling) ----
   encode_one() {
@@ -656,12 +838,22 @@ process_video() {
     local final="$RENDITION_DIR/$label.mp4"
     local partial="$PARTIAL_DIR/$label.partial.mp4"
 
-    [[ "$SKIP_EXISTING" == "true" && -s "$final" ]] && { log "SKIP" "$label exists"; return 0; }
+    local fingerprint
+    fingerprint="$(hash_string "$(printf '%s|' v2 "$source_hash" "$label" "$target_h" "$bitrate" "$maxrate" "$bufsize" "$audio_bitrate" \
+      "$VIDEO_ENCODER" "$AUDIO_ENCODER" "$GOP_SIZE" "$FORCE_FPS" "$QUALITY" \
+      "$NVENC_PRESET" "$X264_PRESET" "$SVTAV1_PRESET" "$QSV_PRESET" "$AOM_CPU_USED")")"
+
+    if [[ "$SKIP_EXISTING" == "true" && -s "$final" && ! -L "$final" && -f "$final.sha256" && ! -L "$final.sha256" ]]; then
+      if [[ "$(cat -- "$final.sha256")" == "$fingerprint $(hash_file "$final")" ]]; then
+        log "SKIP" "$label exists"
+        return 0
+      fi
+    fi
 
     build_encoder_args "$VIDEO_ENCODER" "$bitrate" "$maxrate" "$bufsize"
     build_gop_args "$VIDEO_ENCODER" "$GOP_SIZE"
 
-    local -a pre=() vf=() audio=() tag=()
+    local -a pre=() vf=() audio=() tag=() fps_args=()
     case "$VIDEO_ENCODER" in
       *_vaapi)
         pre=(-vaapi_device "$VAAPI_DEVICE")
@@ -674,6 +866,7 @@ process_video() {
     # hvc1 tag: Apple players reject hev1-tagged HEVC in HLS.
     [[ "$VIDEO_CODEC" == "hevc" ]] && tag=(-tag:v hvc1)
     [[ "$VIDEO_CODEC" == "av1" ]] && tag=(-tag:v av01)
+    [[ -n "$FORCE_FPS" ]] && fps_args=(-fps_mode cfr -r "$FORCE_FPS")
 
     if $has_audio; then
       audio=(-map 0:a:0 -c:a "$AUDIO_ENCODER" -b:a "$audio_bitrate" -ac 2 -ar 48000)
@@ -682,22 +875,44 @@ process_video() {
     fi
 
     log "START" "Encoding $label with $VIDEO_ENCODER"
-    if ! ffmpeg -hide_banner -nostdin -y -loglevel "$FFMPEG_LOGLEVEL" "${pre[@]}" -i "$SOURCE" \
+    if ! ffmpeg -hide_banner -nostdin -y -xerror -loglevel "$FFMPEG_LOGLEVEL" "${pre[@]}" -i "$SOURCE" \
       -map 0:v:0 -map_metadata 0 -map_chapters 0 \
-      "${vf[@]}" -c:v "$VIDEO_ENCODER" "${ENC_ARGS[@]}" "${GOP_ARGS[@]}" "${tag[@]}" \
+      "${vf[@]}" "${fps_args[@]}" -c:v "$VIDEO_ENCODER" "${ENC_ARGS[@]}" "${GOP_ARGS[@]}" "${tag[@]}" \
       "${audio[@]}" -movflags +faststart \
       "$partial" 2>> "$MASTER_LOG"; then
       log "ERROR" "$label failed (see $MASTER_LOG)"
       return 1
     fi
 
-    # Trust nothing that ffmpeg exited 0 on but wrote no frames.
-    if ! ffprobe -v error -select_streams v:0 -show_entries stream=nb_frames,duration -of csv=p=0 "$partial" >/dev/null 2>&1; then
+    # Trust nothing that ffmpeg exited 0 on but wrote no frames or duration.
+    local out_frames out_dur out_codec
+    out_codec="$(probe_field -select_streams v:0 -show_entries stream=codec_type "$partial" || true)"
+    out_frames="$(probe_field -select_streams v:0 -show_entries stream=nb_frames "$partial" || true)"
+    out_dur="$(probe_field -show_entries format=duration "$partial" || true)"
+    if [[ "$out_codec" != "video" ]]; then
+      log "ERROR" "$label produced no video stream"
+      return 1
+    fi
+    if ! python3 - "$out_frames" "$out_dur" <<'PY'
+import sys
+frames, dur = sys.argv[1].strip(), sys.argv[2].strip()
+if frames.isdigit() and int(frames) > 0:
+    sys.exit(0)
+try:
+    if float(dur) > 0:
+        sys.exit(0)
+except ValueError:
+    pass
+sys.exit(1)
+PY
+    then
       log "ERROR" "$label produced an unreadable file"
       return 1
     fi
 
+    printf '%s %s\n' "$fingerprint" "$(hash_file "$partial")" > "$partial.sha256"
     mv -f "$partial" "$final"
+    mv -f "$partial.sha256" "$final.sha256"
     log "DONE" "$label -> $final"
   }
 
@@ -713,13 +928,21 @@ process_video() {
     while (( "$(jobs -pr | wc -l)" >= PARALLEL_RENDITIONS )); do wait -n || true; done
     # shellcheck disable=SC2086
     set -- $row
-    ( encode_one "$@" && echo success > "$status_dir/$1.status" || echo fail > "$status_dir/$1.status" ) &
+    (
+      echo fail > "$status_dir/$1.status"
+      encode_one "$@"
+      echo success > "$status_dir/$1.status"
+    ) &
   done
   wait
 
-  grep -q "fail" "$status_dir"/*.status 2>/dev/null && encode_failed=true
+  for row in "${ACTIVE_LADDER[@]}"; do
+    grep -qx "success" "$status_dir/${row%% *}.status" 2>/dev/null || encode_failed=true
+  done
   rm -rf "$status_dir"
-  $encode_failed && fail "[$idx/$total] One or more encodes failed."
+  if $encode_failed; then
+    fail "[$idx/$total] One or more encodes failed."
+  fi
 
   # ---- Package HLS into a partial dir, then publish atomically ----
   local PARTIAL_HLS_DIR FINAL_HLS_DIR
@@ -730,10 +953,13 @@ process_video() {
   mkdir -p "$PARTIAL_HLS_DIR"
 
   package_one() {
-    local label="$1"
+    local label="$1" target_h="$2"
     local input="$RENDITION_DIR/$label.mp4"
     local out_dir="$PARTIAL_HLS_DIR/$label"
-    [[ -s "$input" ]] || return 0
+    if (( target_h > source_h )); then
+      return 0
+    fi
+    [[ -s "$input" ]] || { log "ERROR" "Missing rendition for packaging: $label"; return 1; }
     mkdir -p "$out_dir"
 
     local -a seg=()
@@ -743,7 +969,7 @@ process_video() {
 
     # -c copy: packaging never re-encodes, so segment cuts land on the
     # keyframes placed during encoding.
-    if ! ffmpeg -hide_banner -nostdin -y -loglevel "$FFMPEG_LOGLEVEL" -i "$input" \
+    if ! ffmpeg -hide_banner -nostdin -y -xerror -loglevel "$FFMPEG_LOGLEVEL" -i "$input" \
       -map 0:v:0 -map 0:a:0? -c copy \
       -hls_time "$HLS_TIME" -hls_playlist_type "$HLS_PLAYLIST_TYPE" \
       -hls_flags independent_segments "${seg[@]}" \
@@ -763,15 +989,23 @@ process_video() {
     while (( "$(jobs -pr | wc -l)" >= PARALLEL_RENDITIONS )); do wait -n || true; done
     # shellcheck disable=SC2086
     set -- $row
-    ( package_one "$1" && echo success > "$pkg_status_dir/$1.status" || echo fail > "$pkg_status_dir/$1.status" ) &
+    (
+      echo fail > "$pkg_status_dir/$1.status"
+      package_one "$1" "$2"
+      echo success > "$pkg_status_dir/$1.status"
+    ) &
   done
   wait
 
-  grep -q "fail" "$pkg_status_dir"/*.status 2>/dev/null && package_failed=true
+  for row in "${ACTIVE_LADDER[@]}"; do
+    grep -qx "success" "$pkg_status_dir/${row%% *}.status" 2>/dev/null || package_failed=true
+  done
   rm -rf "$pkg_status_dir"
   # The old pipeline discarded packaging errors, so a tier could vanish
   # from the master playlist and the source still be archived as a success.
-  $package_failed && fail "[$idx/$total] One or more renditions failed to package."
+  if $package_failed; then
+    fail "[$idx/$total] One or more renditions failed to package."
+  fi
 
   # ---- Master playlist ----
   # Order matters: header, then EXT-X-MEDIA, then EXT-X-STREAM-INF.
@@ -779,28 +1013,76 @@ process_video() {
   master_tmp="$PARTIAL_HLS_DIR/master.m3u8"
   { echo "#EXTM3U"; echo "#EXT-X-VERSION:$HLS_VERSION"; echo "#EXT-X-INDEPENDENT-SEGMENTS"; } > "$master_tmp"
 
-  # Subtitle sidecars: <source-stem>.<lang>.vtt next to the source.
-  local subtitles_dir subtitle_count source_dir source_stem vtt lang default_attr
-  subtitles_dir="$PARTIAL_HLS_DIR/subtitles"
-  mkdir -p "$subtitles_dir"
-  subtitle_count=0
-  source_dir="$(dirname -- "$SOURCE")"
-  source_stem="$(basename -- "${SOURCE%.*}")"
+  local subtitles_dir subtitle_count default_attr index
+  subtitle_count="${#languages[@]}"
+  if (( subtitle_count > 0 )); then
+    subtitles_dir="$PARTIAL_HLS_DIR/subtitles"
+    mkdir -p "$subtitles_dir"
+    local -a vtt_args=()
+    for index in "${!languages[@]}"; do
+      cp -f -- "${found_vtts[$index]}" "$subtitles_dir/${languages[$index]}.vtt"
+      vtt_args+=("${languages[$index]}")
+    done
+    # Generate RFC 8216 subtitle media playlists spanning the packaged duration.
+    python3 - "$PARTIAL_HLS_DIR" "${vtt_args[@]}" <<'PY'
+from decimal import Decimal
+import math, re, subprocess, sys
+from pathlib import Path
 
-  shopt -s nullglob
-  local -a found_vtts=()
-  for vtt in "$source_dir/$source_stem".*.vtt; do
-    found_vtts+=("$vtt")
-    # lesson.en.vtt -> en ; lesson.pt-BR.vtt -> pt-BR
-    lang="$(basename -- "${vtt%.vtt}")"
-    lang="${lang##*.}"
-    cp -f "$vtt" "$subtitles_dir/$lang.vtt"
-    default_attr=$([[ $subtitle_count -eq 0 ]] && echo "YES" || echo "NO")
-    echo "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"$lang\",DEFAULT=$default_attr,AUTOSELECT=YES,FORCED=NO,LANGUAGE=\"$lang\",URI=\"subtitles/$lang.vtt\"" >> "$master_tmp"
-    subtitle_count=$((subtitle_count + 1))
-  done
-  shopt -u nullglob
-  (( subtitle_count == 0 )) && rmdir "$subtitles_dir" 2>/dev/null || true
+stage = Path(sys.argv[1])
+langs = sys.argv[2:]
+reference = next(stage.glob("*/index.m3u8"), None)
+if reference is None:
+    sys.exit("ERROR: no packaged variant found for subtitle playlist")
+values = re.findall(r"^#EXTINF:([0-9.]+),", reference.read_text(encoding="utf-8"), re.M)
+length = sum(map(Decimal, values))
+if length <= 0:
+    sys.exit("ERROR: cannot establish subtitle playlist duration")
+start = "0"
+try:
+    out = subprocess.check_output(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=start_time",
+         "-of", "default=noprint_wrappers=1:nokey=1", str(reference)],
+        text=True, stderr=subprocess.DEVNULL,
+    ).splitlines()
+    if out:
+        cand = out[0].strip().rstrip(",")
+        if cand and cand != "N/A":
+            start = cand
+except (OSError, subprocess.CalledProcessError):
+    pass
+timestamp = round(Decimal(start) * 90000) % (1 << 33)
+target_dur = max(1, math.ceil(length))
+for lang in langs:
+    vtt_path = stage / "subtitles" / f"{lang}.vtt"
+    text = vtt_path.read_text(encoding="utf-8-sig")
+    if "\n\n" in text:
+        header, _, cues = text.partition("\n\n")
+    else:
+        header, cues = text, ""
+    if not re.search(r"^X-TIMESTAMP-MAP=", header, re.M):
+        header = f"{header}\nX-TIMESTAMP-MAP=MPEGTS:{timestamp},LOCAL:00:00:00.000"
+        rebuilt = f"{header}\n\n{cues}" if cues else f"{header}\n"
+        vtt_path.write_text(rebuilt, encoding="utf-8")
+    playlist = (
+        "#EXTM3U\n"
+        "#EXT-X-VERSION:3\n"
+        f"#EXT-X-TARGETDURATION:{target_dur}\n"
+        "#EXT-X-MEDIA-SEQUENCE:0\n"
+        "#EXT-X-PLAYLIST-TYPE:VOD\n"
+        f"#EXTINF:{length},\n"
+        f"{lang}.vtt\n"
+        "#EXT-X-ENDLIST\n"
+    )
+    (stage / "subtitles" / f"{lang}.m3u8").write_text(playlist, encoding="utf-8")
+PY
+    for index in "${!languages[@]}"; do
+      lang="${languages[$index]}"
+      default_attr=$([[ $index -eq 0 ]] && echo "YES" || echo "NO")
+      echo "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"$lang\",DEFAULT=$default_attr,AUTOSELECT=YES,FORCED=NO,LANGUAGE=\"$lang\",URI=\"subtitles/$lang.m3u8\"" >> "$master_tmp"
+    done
+  fi
 
   local sub_attr audio_cs codecs bw avg_bw variant_h variant_w
   for row in "${ACTIVE_LADDER[@]}"; do
@@ -811,10 +1093,10 @@ process_video() {
 
     # Read the real dimensions back - scale=-2 rounds width to even,
     # so the ladder's nominal width can be off by a pixel.
-    variant_w="$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$RENDITION_DIR/$label.mp4" 2>/dev/null | head -n1)"
-    variant_h="$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$RENDITION_DIR/$label.mp4" 2>/dev/null | head -n1)"
-    variant_w="${variant_w:-$ladder_w}"
-    variant_h="${variant_h:-$ladder_h}"
+    variant_w="$(probe_field -select_streams v:0 -show_entries stream=width "$RENDITION_DIR/$label.mp4" || true)"
+    variant_h="$(probe_field -select_streams v:0 -show_entries stream=height "$RENDITION_DIR/$label.mp4" || true)"
+    [[ "$variant_w" =~ ^[1-9][0-9]*$ ]] || variant_w="$ladder_w"
+    [[ "$variant_h" =~ ^[1-9][0-9]*$ ]] || variant_h="$ladder_h"
 
     codecs="$(video_codec_string "$RENDITION_DIR/$label.mp4" "$variant_h")"
     if $has_audio; then
@@ -832,29 +1114,39 @@ process_video() {
     echo "$label/index.m3u8" >> "$master_tmp"
   done
 
-  grep -q "EXT-X-STREAM-INF" "$master_tmp" || fail "[$idx/$total] No HLS variants written."
+  grep -q "EXT-X-STREAM-INF" "$master_tmp" || fail "[$idx/$total] No HLS variants written (source height ${source_h}px vs ladder range ${MIN_RESOLUTION_HEIGHT}..${MAX_RESOLUTION_HEIGHT})."
 
-  cat > "$PARTIAL_HLS_DIR/package.json" <<JSON
-{
-  "source": "$rel",
-  "source_width": $source_w,
-  "source_height": $source_h,
-  "video_codec": "$VIDEO_CODEC",
-  "video_encoder": "$VIDEO_ENCODER",
-  "audio_codec": $($has_audio && echo "\"$AUDIO_CODEC\"" || echo null),
-  "segment_type": "$SEGMENT_TYPE",
-  "segment_duration": $HLS_TIME,
-  "gop_size": $GOP_SIZE,
-  "subtitles": $subtitle_count
+  python3 - "$PARTIAL_HLS_DIR/package.json" "$rel" "$source_w" "$source_h" \
+    "$VIDEO_CODEC" "$VIDEO_ENCODER" "$AUDIO_CODEC" "$has_audio" "$SEGMENT_TYPE" \
+    "$HLS_TIME" "$GOP_SIZE" "$subtitle_count" <<'PY'
+import json, sys
+out, source, w, h, vcodec, venc, acodec, has_audio, seg, dur, gop, subs = sys.argv[1:]
+dur_val = int(dur) if dur.isdigit() else float(dur)
+data = {
+    "source": source,
+    "source_width": int(w),
+    "source_height": int(h),
+    "video_codec": vcodec,
+    "video_encoder": venc,
+    "audio_codec": acodec if has_audio == "true" else None,
+    "segment_type": seg,
+    "segment_duration": dur_val,
+    "gop_size": int(gop),
+    "subtitles": int(subs),
 }
-JSON
+with open(out, "w", encoding="utf-8") as fh:
+    json.dump(data, fh, indent=2, ensure_ascii=False)
+    fh.write("\n")
+PY
 
   # Atomic publish - a web server never sees a half-written package.
   mkdir -p "$(dirname -- "$FINAL_HLS_DIR")"
   rm -rf "$FINAL_HLS_DIR" && mv "$PARTIAL_HLS_DIR" "$FINAL_HLS_DIR"
   log "DONE" "[$idx/$total] HLS package: $FINAL_HLS_DIR/master.m3u8"
 
-  $KEEP_RENDITIONS || rm -rf "$OUT_DIR"
+  if [[ "$KEEP_RENDITIONS" != "true" ]]; then
+    rm -rf "$OUT_DIR"
+  fi
 
   # ---- Archive the source ----
   if [[ "$ARCHIVE_SOURCE" == "true" ]]; then
@@ -908,9 +1200,8 @@ for i in "${!VIDEO_FILES[@]}"; do
     # fail() exits the subshell outright, so an else-branch here would
     # never run and the failure would go uncounted.
     echo fail > "$batch_status/$idx.status"
-    if process_video "${VIDEO_FILES[$i]}" "$idx"; then
-      echo success > "$batch_status/$idx.status"
-    fi
+    process_video "${VIDEO_FILES[$i]}" "$idx"
+    echo success > "$batch_status/$idx.status"
   ) &
 done
 wait
@@ -918,15 +1209,14 @@ wait
 # ----------------------------
 # Summary
 # ----------------------------
-success=0; failed=0
+success=0
 for f in "$batch_status"/*.status; do
   [[ -f "$f" ]] || continue
   if [[ "$(cat "$f")" == "success" ]]; then
     success=$((success + 1))
-  else
-    failed=$((failed + 1))
   fi
 done
+failed=$((total - success))
 
 echo
 echo "Done. $success succeeded, $failed failed."

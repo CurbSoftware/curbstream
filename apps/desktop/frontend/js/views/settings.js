@@ -436,6 +436,7 @@ export async function render(root) {
 
   function renderTabCounts() {
     for (const tab of root.querySelectorAll('.st-tab')) {
+      if (!specs[tab.dataset.stTab]) continue;
       const cnt = pending(tab.dataset.stTab).length;
       const badge = tab.querySelector('.st-tab-n');
       badge.hidden = cnt === 0;
@@ -595,7 +596,7 @@ export async function render(root) {
       `<div class="st-root"><span class="rk">${esc(k)}</span><span class="rv">${esc(v || '—')}</span></div>`).join('');
 
     const envPreview = active === 'runsh'
-      ? (pv?.env_text ? mergeEnvPreview() : synthEnvText())
+      ? (pv?.env_text ? pv.env_text : synthEnvText())
       : synthBatchEnv();
     const saveable = allErrs.length === 0 && total > 0;
     const save = btn({
@@ -969,7 +970,7 @@ export async function render(root) {
           msg.innerHTML = chip('err', String(res.error || 'not accepted').toUpperCase());
         } else {
           const ver = res?.version ?? engineVersion;
-          renderEngine(ver, 'setting', chip('ok', `ENGINE SET — ${ver !== 'unknown' ? 'V' + ver : 'VERSION UNKNOWN'}`));
+          renderEngine(ver, 'setting', chip('ok', `ENGINE SET — ${ver && ver !== 'unknown' ? (/^\d/.test(ver) ? 'V' + ver : ver) : 'VERSION UNKNOWN'}`));
         }
       } catch (err) {
         msg.innerHTML = chip('err', String(err?.message || err).toUpperCase());
@@ -1035,7 +1036,8 @@ export async function render(root) {
   // paint
   // ===========================================================================
 
-  envMetaEl.textContent = `${envWritable ? '.ENV WRITABLE' : '.ENV READ-ONLY'} · ENGINE V${engineVersion ?? '?'}`;
+  const fmtVer = (v) => (v && v !== 'unknown' ? (/^\d/.test(v) ? `V${v}` : v) : 'UNKNOWN');
+  envMetaEl.textContent = `${envWritable ? '.ENV WRITABLE' : '.ENV READ-ONLY'} · ENGINE ${fmtVer(engineVersion)}`;
   renderTab();
   renderEngine();
   runPreview();

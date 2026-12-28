@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -138,6 +139,46 @@ def test_env_file_path(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
     monkeypatch.setattr(os, "access", lambda *a, **k: False)
     assert envfile.env_file_path(engine) == config_home / "curbstream" / "engine.env"
+
+    monkeypatch.setattr(os, "access", lambda *a, **k: True)
+    extracted = tmp_path / "appimage_extracted_123" / "engine"
+    extracted.mkdir(parents=True)
+    assert envfile.env_file_path(Path("/tmp/appimage_extracted_123/engine")) == (
+        config_home / "curbstream" / "engine.env"
+    )
+    assert envfile.env_file_path(Path("/app/share/curbstream/engine")) == (
+        config_home / "curbstream" / "engine.env"
+    )
+
+
+def test_multiline_ladder_roundtrip_and_bash_source(tmp_path):
+    import subprocess
+
+    values = default_values(RUNSH_SPECS)
+    custom_ladder = (
+        "360p   360  640   900k  1350k  1800k   96k\n"
+        "720p   720 1280  3000k  4500k  6000k  128k\n"
+    )
+    values["LADDER"] = custom_ladder
+    values["VIDEO_CODEC"] = "h264"
+    target = tmp_path / ".env"
+    envfile.write_env(target, values, RUNSH_SPECS, tmp_path, HELP_HEADER)
+
+    assert envfile.read_env(target) == {"LADDER": custom_ladder}
+    assert envfile.env_preview(values, RUNSH_SPECS, tmp_path, HELP_HEADER) == target.read_text()
+
+    res = subprocess.run(
+        ["bash", "-c", f'source "{target}" && printf "%s" "$LADDER"'],
+        capture_output=True, text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    assert res.stdout == custom_ladder.rstrip("\n")
+
+    # Resetting LADDER back to default removes the heredoc cleanly with no orphans.
+    values["LADDER"] = RUNSH_SPECS["LADDER"].default
+    envfile.write_env(target, values, RUNSH_SPECS, tmp_path, HELP_HEADER)
+    assert envfile.read_env(target) == {}
+    assert "900k" not in target.read_text()
 
 
 def test_read_env_missing_file(tmp_path):

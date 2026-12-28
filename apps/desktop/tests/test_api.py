@@ -358,3 +358,79 @@ def test_s3_slot_never_returns_the_secret(api, monkeypatch):
     })))
     assert applied == {"ok": True, "error": None}
     assert seen == {"bucket": "streams", "secret": "super-secret-value"}
+
+
+def test_batch_log_dir_relocates_when_packaged(api, tmp_path, monkeypatch):
+    from controlroom import config, engine_paths
+
+    monkeypatch.setattr(config.Path, "home", staticmethod(lambda: tmp_path))
+    api._engine = engine_paths.EnginePaths(
+        root=Path("/tmp/.mount_CurbStream/usr/share/curbstream/engine"),
+        source="bundled",
+    )
+    api._app_settings["batch_values"] = {"LOG_DIR": "$RUN_DIR/encode-logs"}
+    assert api._batch_log_dir() == tmp_path / "Videos" / "curbstream" / "batch" / "encode-logs"
+
+
+def test_resolve_ui_path_expands_anchors(api, tmp_path, monkeypatch):
+    from controlroom import config, engine_paths
+
+    monkeypatch.setattr(config.Path, "home", staticmethod(lambda: tmp_path))
+    api._engine = engine_paths.EnginePaths(
+        root=Path("/app/share/curbstream/engine"), source="bundled")
+    assert api._resolve_ui_path("$SCRIPT_DIR/hls", for_open=True) == (
+        tmp_path / "Videos" / "curbstream" / "hls"
+    )
+    assert api._resolve_ui_path("$RUN_DIR/encoded", for_open=True) == (
+        tmp_path / "Videos" / "curbstream" / "batch" / "encoded"
+    )
+
+
+def test_long_run_keeps_tail_summary_lines(api, monkeypatch):
+    from controlroom import runner as runner_mod
+
+    seen = _capture(api)
+
+    class FakeRunner:
+        handle = None
+
+        def is_busy(self):
+            return False
+
+        def tools_ok(self, _dir=None):
+            return {"ffmpeg": "/usr/bin/ffmpeg", "ffprobe": "/usr/bin/ffprobe", "python3": "/usr/bin/python3"}
+
+        def launch(self, kind, mode=None, overrides=None, cwd=None, on_line=None, on_done=None):
+            for i in range(5500):
+                on_line(f"line {i}")
+            on_line("Done. 2 succeeded, 0 failed.")
+            on_done(0)
+
+    api._engine_runner = FakeRunner()
+    ack = json.loads(api.launchRun("{}"))
+    assert ack["ok"] is True
+    summaries = [payload for ch, payload in seen if ch == "run.summary"]
+    assert summaries and summaries[-1]["succeeded"] == 2 and summaries[-1]["failed"] == 0
+
+
+def test_stage_rejects_overlapping_nested_names_and_clear_checks_regular_files(api, tmp_path, monkeypatch):
+    from controlroom import convert
+
+    src = tmp_path / "clip.mp4"
+    src.write_bytes(b"video")
+    work = tmp_path / "work"
+    work.mkdir()
+    overlap = convert.stage_job(work, [
+        {"src": str(src), "name": "trips"},
+        {"src": str(src), "name": "trips/day1"},
+    ])
+    assert overlap["ok"] is False
+    assert "overlaps" in overlap["error"]
+
+    staged = convert.stage_job(work, [{"src": str(src), "name": "clean"}])
+    assert staged["ok"] is True
+    stray = Path(staged["input_root"]) / "keep.txt"
+    stray.write_text("do not delete")
+    refused = convert.clear_job(work, staged["input_root"])
+    assert refused["ok"] is False
+    assert stray.is_file()

@@ -1,0 +1,47 @@
+app-id: com.curbsoftware.CurbStream
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+command: curbstream
+rename-desktop-file: curbstream.desktop
+rename-icon: curbstream
+rename-appdata-file: curbstream.appdata.xml
+
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=all
+  - --filesystem=host
+  - --talk-name=org.freedesktop.FileManager1
+  - --env=QTWEBENGINE_DISABLE_SANDBOX=1
+  - --env=QTWEBENGINE_CHROMIUM_FLAGS=--no-sandbox --disable-dev-shm-usage
+
+modules:
+  - name: curbstream
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/lib/curbstream /app/bin /app/share/applications /app/share/icons/hicolor/512x512/apps /app/share/icons/hicolor/scalable/apps /app/share/metainfo
+      - cp -a bundle/. /app/lib/curbstream/
+      - chmod +x /app/lib/curbstream/curbstream
+      - ln -s /app/lib/curbstream/share/curbstream /app/share/curbstream
+      - install -Dm755 curbstream-launcher /app/bin/curbstream
+      - install -Dm644 curbstream.desktop /app/share/applications/curbstream.desktop
+      - install -Dm644 icon-512.png /app/share/icons/hicolor/512x512/apps/curbstream.png
+      - install -Dm644 icon.svg /app/share/icons/hicolor/scalable/apps/curbstream.svg
+      - install -Dm644 com.curbsoftware.CurbStream.metainfo.xml /app/share/metainfo/curbstream.appdata.xml
+    sources:
+      - type: dir
+        path: bundle
+        dest: bundle
+      - type: file
+        path: curbstream-launcher
+      - type: file
+        path: curbstream.desktop
+      - type: file
+        path: icon-512.png
+      - type: file
+        path: icon.svg
+      - type: file
+        path: com.curbsoftware.CurbStream.metainfo.xml

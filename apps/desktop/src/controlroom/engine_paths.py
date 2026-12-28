@@ -54,8 +54,15 @@ def locate_engine(app_settings: dict) -> tuple[EnginePaths | None, str | None]:
             root = share / name / "engine"
             if (root / "run.sh").is_file():
                 return EnginePaths(root=root, source="bundled"), None
+        flatpak_root = Path("/app/share/curbstream/engine")
+        if (flatpak_root / "run.sh").is_file():
+            return EnginePaths(root=flatpak_root, source="bundled"), None
         missing = share / "curbstream" / "engine"
         return None, f"bundled engine not found at {missing}"
+
+    flatpak_root = Path("/app/share/curbstream/engine")
+    if (flatpak_root / "run.sh").is_file():
+        return EnginePaths(root=flatpak_root, source="bundled"), None
 
     # Dev checkout: walk up from this file until a directory holding
     # run.sh appears (src/controlroom/ -> apps/desktop -> repo root).
