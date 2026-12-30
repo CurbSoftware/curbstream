@@ -3,7 +3,8 @@
 Desktop GUI for the CurbStream pipeline. PySide6 + QtWebEngine: a Python core
 drives `../../run.sh` and `../../scripts/encode-batch.sh` (never modified,
 never reimplemented), and an HTML/CSS frontend renders inside an embedded
-Chromium view. Shipped as an AppImage via `../../packaging/appimage.sh`.
+Chromium view. Shipped on Linux as an AppImage (`../../packaging/appimage.sh`)
+and a Flatpak bundle (`../../packaging/flatpak.sh`).
 
 ## Develop
 
@@ -27,6 +28,8 @@ woff2 files (SIL Open Font License, texts alongside).
 
 ## Package
 
+### Linux AppImage
+
 ```bash
 packaging/appimage.sh        # from the repo root (or anywhere; it locates itself)
 ```
@@ -40,14 +43,17 @@ Builds the AppImage end to end and smoke-tests it:
    generated `ENGINE_MANIFEST`: git commit, run.sh sha256, build date)
    bundled under `share/curbstream/`, and hard-fails if
    `QtWebEngineProcess` was not collected,
-3. assembles the AppDir (launcher in `usr/bin`, `.desktop`, hicolor icon)
-   and runs linuxdeploy (+ qt plugin, cached in `packaging/cache/`,
-   gitignored). `AppRun` exports `QTWEBENGINE_DISABLE_SANDBOX=1` and
+3. assembles the AppDir (launcher in `usr/bin`,
+   `com.curbsoftware.CurbStream.desktop`, metainfo XML
+   `com.curbsoftware.CurbStream.metainfo.xml`, hicolor icon) and runs
+   linuxdeploy (+ qt plugin, cached in `packaging/cache/`, gitignored) in an
+   isolated temporary deploy directory (`HOME`, `LDAI_OUTPUT`, optional
+   `LDAI_RUNTIME_FILE`). `AppRun` exports `QTWEBENGINE_DISABLE_SANDBOX=1` and
    `--no-sandbox --disable-dev-shm-usage` — the Chromium sandbox cannot
    work under AppImage/FUSE,
-4. smoke-tests the result: `--list-views` and
+4. smoke-tests the freshly produced image (`--list-views` and
    `--appimage-extract-and-run --screenshot dashboard` must produce a
-   non-empty PNG.
+   non-empty PNG) before moving it onto `APPIMAGE_PATH`.
 
 Needs the dev venv (`uv sync --extra dev`) and network on the first run
 for linuxdeploy; no FUSE required (`APPIMAGE_EXTRACT_AND_RUN` everywhere).
@@ -55,6 +61,28 @@ Offline, the script still builds the bundle and AppDir and prints the
 remaining manual steps. Output:
 `packaging/CurbStream-<version>-x86_64.AppImage` (gitignored, as is the
 AppDir); `packaging/icon-512.png` is committed.
+
+### Linux Flatpak
+
+```bash
+packaging/flatpak.sh         # requires flatpak, flatpak-builder, and runtime 25.08
+```
+
+Packages the same PyInstaller bundle with `packaging/com.curbsoftware.CurbStream.yml`
+and `packaging/com.curbsoftware.CurbStream.metainfo.xml` against
+`org.freedesktop.Platform//25.08` (which already ships `ffmpeg`, `ffprobe`,
+`python3`, `bash`, `coreutils`, `util-linux`, and the QtWebEngine runtime
+libraries). Sandbox permissions grant `--device=all` and `--filesystem=host`.
+Output: `packaging/CurbStream-<version>-x86_64.flatpak` (gitignored).
+
+```bash
+flatpak install --user packaging/CurbStream-0.1.0-x86_64.flatpak
+flatpak run com.curbsoftware.CurbStream
+```
+
+Both packaged formats treat the installed engine tree as read-only: engine
+settings persist to `~/.config/curbstream/engine.env`, and default working
+directories resolve under `~/Videos/curbstream`.
 
 ## Windows
 
@@ -85,8 +113,9 @@ Build: `pwsh packaging/windows.ps1` (from anywhere; it locates itself)
 mirrors appimage.sh — QtSvg-rendered icon wrapped in an ICO, PyInstaller
 `--onedir --windowed`, the engine under `share/`, an offscreen screenshot
 smoke, and produces `packaging/curbstream-windows-x64.zip`, a
-portable zip: unpack and run, no installer. CI builds both platforms
-(`.github/workflows/release.yml`) on `v*` tags.
+portable zip: unpack and run, no installer. CI builds Linux AppImage, Linux
+Flatpak, and Windows portable zip (`.github/workflows/release.yml`) on `v*`
+tags.
 
 **Manual test checklist** (GitHub's Windows runners cannot run WSL2, so
 the real engine path is not CI-covered): with WSL2 + Ubuntu + ffmpeg

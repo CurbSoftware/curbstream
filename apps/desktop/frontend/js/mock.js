@@ -60,7 +60,7 @@ const DISK = {
 };
 
 const BOOTSTRAP = {
-  engine: { root: REPO, source: 'auto', version: '0.9.4' },
+  engine: { root: REPO, source: 'auto', version: '0.1.0' },
   tools: { ...TOOLS },
   roots: { ...ROOTS },
   disk: {

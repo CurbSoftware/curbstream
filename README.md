@@ -2,6 +2,9 @@
 
 Turn any video into adaptive-bitrate HLS with one command.
 
+Website: [stream.curbsoftware.com](https://stream.curbsoftware.com/) ·
+Latest release: [v0.1.0](https://github.com/CurbSoftware/curbstream/releases/tag/v0.1.0)
+
 Drop files into `video/`, run `./run.sh`, and get streaming-ready packages in
 `hls/` - a master playlist, one variant per quality tier, and segments that all
 cut at the same timestamps so players can switch tiers without stuttering.
@@ -125,11 +128,20 @@ and the bill, this is the missing piece.
 - **Right container, automatically.** MPEG-TS for H.264+AAC; fMP4/CMAF whenever
   you pick HEVC, AV1 or Opus, which MPEG-TS cannot carry.
 - **Subtitles.** Drop `myvideo.en.vtt` next to `myvideo.mp4` and it is wired
-  into the master playlist. First one found becomes the default track.
+  into the master playlist with RFC 8216 subtitle media playlists
+  (`subtitles/<lang>.m3u8` + `X-TIMESTAMP-MAP`). First one found becomes the
+  default track.
+- **VFR screen-recording safe.** Recordings with high-timebase metadata such as
+  `1000/1` WebM files are automatically normalized to a sane CFR frame rate
+  instead of duplicating frames at 1000 fps.
+- **Startup validation.** Invalid config values, malformed ladder rows,
+  overlapping root directories, and colliding nested package keys are rejected
+  before encoding begins.
 - **Atomic publishing.** Packages are built in a scratch directory and swapped
   into place, so a web server never sees a half-written package.
-- **Safe to interrupt.** Finished renditions are reused on the next run.
-  Failed sources stay put for retry; only successes are archived.
+- **Safe to interrupt.** Finished renditions carry a `.sha256` input
+  fingerprint so `SKIP_EXISTING=true` reuses only matching encodes. Failed
+  sources stay put for retry; only successes are archived.
 - **Batch friendly.** Recurses subfolders and mirrors the structure into the
   output. Per-video and per-rendition concurrency are both tunable.
 
@@ -390,8 +402,13 @@ video/lesson.en.vtt
 video/lesson.pt-BR.vtt
 ```
 
-Both are copied into the package and referenced from `master.m3u8`. The first
-becomes `DEFAULT=YES`. Sidecars are archived along with their video.
+Sidecars must be regular files (symlinks are rejected) with a valid `WEBVTT`
+header. Filenames with extra dots before the language tag (such as
+`lesson.report.fr.vtt`) are ignored. Each matched track is copied into
+`subtitles/<lang>.vtt` with an `X-TIMESTAMP-MAP` header and wrapped in an
+RFC 8216 media playlist (`subtitles/<lang>.m3u8`) referenced from
+`master.m3u8`. The first track found becomes `DEFAULT=YES`. Sidecars are
+archived along with their video.
 
 ---
 
@@ -399,15 +416,21 @@ becomes `DEFAULT=YES`. Sidecars are archived along with their video.
 
 `scripts/encode-batch.sh` is a separate tool for shrinking a library into plain
 playable files rather than HLS packages. It stages each source, encodes,
-validates with ffprobe, and moves the result into place - so `OUTPUT_DIR` only
+validates the output dimensions and duration/frames with ffprobe, and moves the
+result into place without overwriting existing files - so `OUTPUT_DIR` only
 ever contains complete, verified files.
 
 ```bash
+./scripts/encode-batch.sh --check
 INPUT_DIR=./raw OUTPUT_DIR=./encoded ./scripts/encode-batch.sh
 
 VIDEO_CODEC=h264 AUDIO_CODEC=aac HWACCEL=none MAX_HEIGHT=1080 \
   INPUT_DIR=./raw OUTPUT_DIR=./encoded ./scripts/encode-batch.sh
 ```
+
+Re-encoded audio is normalized to 48 kHz (`-ar 48000`), MP4 outputs include
+`-movflags +faststart`, and high-timebase VFR sources (`r_frame_rate > 120`,
+such as WebM screen recordings) are normalized to CFR 60 fps when muxing MP4.
 
 Settings: `INPUT_DIR`, `OUTPUT_DIR`, `VIDEO_CODEC`, `AUDIO_CODEC` (`opus`/`aac`/
 `copy`), `HWACCEL`, `VIDEO_ENCODER`, `CQ`, `MAX_HEIGHT`, `AUDIO_BITRATE`,
@@ -427,21 +450,29 @@ from the tables above, the ladder, dry-runs, the systems check, live logs,
 and a library of published packages - without a terminal. It never modifies
 or reimplements the scripts; it launches them and reads what they write.
 
-- **Linux (AppImage)**: download `CurbStream-<version>-x86_64.AppImage` from
-  [Releases](../../releases), make it executable, run it. Or build it:
+Download prebuilt binaries from
+[Release v0.1.0](https://github.com/CurbSoftware/curbstream/releases/tag/v0.1.0)
+and verify the file against its published SHA-256 checksum before running
+(`sha256sum <file>`).
+
+- **Linux (AppImage)**: download `CurbStream-0.1.0-x86_64.AppImage`, make it
+  executable (`chmod +x CurbStream-0.1.0-x86_64.AppImage`), and run it. Uses
+  host `ffmpeg`, `ffprobe`, `python3`, and `bash`. Build from source with
   `packaging/appimage.sh`.
-- **Linux (Flatpak)**: download `CurbStream-<version>-x86_64.flatpak` from
-  [Releases](../../releases) and install it with:
+- **Linux (Flatpak)**: download `CurbStream-0.1.0-x86_64.flatpak` and install
+  it for your user:
 
   ```bash
-  flatpak install --user CurbStream-<version>-x86_64.flatpak
+  flatpak install --user CurbStream-0.1.0-x86_64.flatpak
   flatpak run com.curbsoftware.CurbStream
   ```
 
-  Or build it: `packaging/flatpak.sh`.
-- **Windows**: download `curbstream-windows-x64.zip` from
-  Releases, unpack, run `curbstream.exe`. The engines are bash, so
-  Windows needs WSL2 first:
+  Built on `org.freedesktop.Platform//25.08`, which already provides `ffmpeg`,
+  `ffprobe`, `python3`, and `bash` inside the sandbox. Build from source with
+  `packaging/flatpak.sh`.
+- **Windows**: download `curbstream-windows-x64.zip` when available from
+  [Releases](https://github.com/CurbSoftware/curbstream/releases), unpack, and
+  run `curbstream.exe`. The engines are bash, so Windows needs WSL2 first:
 
   ```powershell
   wsl --install -d Ubuntu          # once, from an elevated PowerShell; reboot
@@ -451,6 +482,10 @@ or reimplements the scripts; it launches them and reads what they write.
   Path settings inside the app are Linux paths - what the engine sees. A
   `C:\Users\me\video` picked in the file dialog is stored as
   `/mnt/c/Users/me/video` automatically.
+
+Packaged builds store engine settings in `~/.config/curbstream/engine.env` and
+default working directories under `~/Videos/curbstream` (because AppImage
+mounts and Flatpak `/app` trees are read-only).
 
 Development, architecture and the Qt/HTML bridge contract live in
 [`apps/desktop/`](apps/desktop/).
@@ -467,8 +502,13 @@ option says "built, not usable here", the driver is missing or unreachable; use
 and Firefox often refuse. Re-encode with `VIDEO_CODEC=h264`.
 
 **Player stutters when switching quality** - segment boundaries are misaligned.
-This happens if renditions were encoded at different `HLS_TIME` values across
-runs while `SKIP_EXISTING=true`. Delete `video-work/encoded/<name>/` and re-run.
+When `SKIP_EXISTING=true`, cached renditions are keyed by a `.sha256` input
+fingerprint; if you changed `HLS_TIME` or ladder settings across runs, delete
+`video-work/encoded/<name>/` and re-run.
+
+**Verify a published package** - in Control Room's **Library** view, run
+**Verify** to validate every playlist, segment file, initialization file,
+cross-tier timing alignment, subtitle track, and full decode of every variant.
 
 **A video failed** - it stays in `video/`. The reason is in
 `video-work/logs/encode_<name>_<timestamp>.log`.

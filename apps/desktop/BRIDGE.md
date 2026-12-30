@@ -282,7 +282,9 @@ Never throws; per-file failures are inline. Unknown fields are `null`.
 ]
 ```
 
-`meta` is the parser's free-form object or `null`.
+`meta` is the parser's free-form object or `null`. Nested packages under
+`HLS_ROOT` use their relative POSIX path as `name` so distinct folders with the
+same leaf name never collide.
 
 ### `QString packageDetail(QString name)`
 
@@ -308,8 +310,10 @@ Never throws; per-file failures are inline. Unknown fields are `null`.
 
 ### `void verifyPackage(QString name)` — async
 
-Decodes the package (`ffmpeg -v fatal -allowed_extensions ALL -i master.m3u8
--f null -`) in a worker thread; one
+Validates playlist completeness, every referenced segment and `init.mp4`,
+cross-tier timing alignment, and subtitle playlists/WebVTT files, then decodes
+each variant playlist (`ffmpeg -v fatal -allowed_extensions ALL -i ... -f null
+-`) in a worker thread; one
 `reportReady("verify", {"name", "ok", "exit_code", "stderr_tail",
 "duration_s"})` arrives (see the verify example above). A verify already in
 flight yields `{"name": ..., "ok": false, "error": "busy", ...}`.
@@ -479,14 +483,16 @@ not copied.
 
 `input_root` is an engine path (WSL on Windows). Pass it as `INPUT_ROOT`
 on `launchRun`, with `ARCHIVE_SOURCE` `false`. The staged directory is
-removed when that run finishes. Duplicate names, empty names, a leading
-slash, and `..` return `ok: false` and create nothing. A relative path
-with ordinary folder segments is staged as nested links.
+removed when that run finishes. Duplicate names, overlapping nested folder
+names, empty names, a leading slash, and `..` return `ok: false` and create
+nothing. A relative path with ordinary folder segments is staged as nested
+links. A `.curbstream-stage` marker is written in the job directory.
 
 ### `QString clearJob(QString input_root)` → `{"ok": true, "error": null}`
 
 Deletes that job directory. Refuses any path that is not
-`WORK_ROOT/jobs/<id>/in`.
+`WORK_ROOT/jobs/<id>/in`, lacks the `.curbstream-stage` marker, or contains
+non-link entries.
 
 ### `QString outputClash(QString spec_json)` → `{"existing": ["Beach"]}`
 
@@ -562,6 +568,9 @@ uploaded. Then one summary:
 
 `openPath` opens a file or directory with the desktop default. `revealFile`
 opens the *directory containing* the file with the desktop file manager.
+`openPath`, `pickDirectory`, `pickFile`, and `pickFiles` expand `$SCRIPT_DIR`,
+`$WORK_ROOT`, and `$RUN_DIR` tokens and apply packaged-path relocation before
+opening or initializing dialogs.
 
 ### `void openInPlayer(QString master)`
 
@@ -584,7 +593,8 @@ library view (default `#/dashboard`). Re-render on `hashchange` and call
 `app_settings` is the GUI's own JSON file (`~/.config/curbstream/
 app.json`): `engine_path`, `ffmpeg_dir` (prepended to PATH so a bundled
 ffmpeg wins), `batch_values`. run.sh settings (`settingsSave`) write the
-engine's `.env` (or the config-dir fallback when the engine root is
-read-only — see `env_path`); batch settings persist in `app_settings` and
+engine's `.env` (or `~/.config/curbstream/engine.env` for packaged AppImage
+and Flatpak builds where the engine tree is read-only — see `env_path`); batch
+settings persist in `app_settings` and
 ride as env overrides on `launchBatch`. The GUI never modifies `run.sh` or
 `scripts/encode-batch.sh`.

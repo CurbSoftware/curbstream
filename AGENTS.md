@@ -13,8 +13,9 @@ by running the relevant script.
 - `apps/desktop/` - Control Room, the PySide6 + QtWebEngine GUI that drives
   both engines (never modifies them). Qt↔HTML contract: `apps/desktop/BRIDGE.md`.
   On Windows the engines run inside WSL2 (`src/controlroom/wsl.py`).
-- `packaging/` - `appimage.sh` (Linux AppImage) and `windows.ps1` (portable
-  zip) builds, both bundling an engine copy under `share/`.
+- `packaging/` - `appimage.sh` (Linux AppImage), `flatpak.sh` (Linux Flatpak
+  bundle), and `windows.ps1` (portable zip) builds, bundling an engine copy
+  under `share/`.
 - `.github/workflows/` - CI: tests, then both platform packages; releases on
   `v*` tags.
 - `README.md` - user-facing docs and the full settings reference.
